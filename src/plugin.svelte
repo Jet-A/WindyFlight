@@ -1,12 +1,14 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onMount, tick } from 'svelte';
     import bcast from '@windy/broadcast';
     import { map } from '@windy/map';
     import CrossSection from './CrossSection.svelte';
+    import DepartureResults from './DepartureResults.svelte';
     import { fetchAirspaces, reverseAirspaces, type AirspaceReport } from './airspace';
+    import { duration, rankPairs, scheduleTimes, screenDepartures, type Pair, type ScanLeg, type Timing } from './departureScan';
     import config from './pluginConfig';
     import { maxWaypoints, parseGpx, sampleRoute, validPoint, type Point, type Waypoint } from './route';
-    import { buildColumns, fetchForecasts, rankedAltitudes, type Column } from './weather';
+    import { buildColumns, fetchForecasts, rankedAltitudes, type Column, type Limits } from './weather';
 
     type Route = ReturnType<typeof sampleRoute>;
     interface Trip {
@@ -17,6 +19,18 @@
         speed: number;
     }
     interface Result extends Trip { columns: Column[]; airspace: AirspaceReport }
+    interface ScannedLeg extends ScanLeg { route: Route }
+    interface Scan {
+        key: string;
+        legs: ScannedLeg[];
+        outbound: Timing[];
+        inbound: Timing[];
+        pairs: Pair[];
+        airspace: AirspaceReport;
+        minimumStay: number;
+        limits: Limits;
+        altitudes: number[];
+    }
 
     const { title } = config;
     const hour = 3_600_000;
@@ -38,12 +52,23 @@
     let minimumAltitude = 1500;
     let maximumAltitude = 11500;
     let pending: AbortController | undefined;
+    let pendingMessage = '';
+    let pendingKind: 'analysis' | 'scan';
     let plan: { key: string; altitudes: number[]; trips: Result[] } | undefined;
     let activeTrip = 0;
     let selection = 0;
+    let scanStartUtc = outboundUtc;
+    let scanDeadlineUtc = utcInput(Date.parse(`${outboundUtc}Z`) + 24 * hour);
+    let stayMinutes = 90;
+    let scanStep = 30;
+    let scanError = '';
+    let scan: Scan | undefined;
+    let resultsPanel: HTMLDivElement;
 
-    $: key = JSON.stringify([waypoints, outboundUtc, returnUtc, roundTrip, outboundSpeed, returnSpeed,
+    $: routeKey = JSON.stringify([waypoints, roundTrip, outboundSpeed, returnSpeed,
         terrainBuffer, visibility, minimumAltitude, maximumAltitude]);
+    $: key = JSON.stringify([routeKey, outboundUtc, returnUtc]);
+    $: scanKey = JSON.stringify([routeKey, scanStartUtc, scanDeadlineUtc, stayMinutes, scanStep]);
     $: drawRoute(mapLayer, waypoints);
 
     function addPoint(point: Point) {
@@ -135,55 +160,70 @@
         };
     });
 
-    function trip(label: string, points: Waypoint[], time: string, speed: number): Trip {
+    function trip(label: string, route: Route, time: string, speed: number): Trip {
         const departure = Date.parse(`${time}Z`);
         if (!Number.isFinite(departure)) throw new Error(`Enter the ${label.toLowerCase()} departure in UTC.`);
         if (departure < Date.now() - 60_000) throw new Error(`${label} departure must be in the future.`);
-        if (!Number.isFinite(speed) || speed < 40 || speed > 300) {
-            throw new Error(`Enter a ${label.toLowerCase()} ground speed between 40 and 300 kt.`);
-        }
-        const route = sampleRoute(points);
-        const arrival = departure + route.nm / speed * hour;
+        const arrival = departure + duration(route.nm, speed);
         if (arrival > Date.now() + 6 * 24 * hour) {
             throw new Error(`${label} arrival is outside the six-day forecast planning window.`);
         }
         return { label, route, departure, arrival, speed };
     }
 
+    function readPlanSettings() {
+        if (waypoints.length < 2) throw new Error('Add a departure and a destination first.');
+        if (!Number.isFinite(outboundSpeed) || outboundSpeed < 40 || outboundSpeed > 300) {
+            throw new Error('Enter an outbound ground speed between 40 and 300 kt.');
+        }
+        if (roundTrip && (!Number.isFinite(returnSpeed) || returnSpeed < 40 || returnSpeed > 300)) {
+            throw new Error('Enter a return ground speed between 40 and 300 kt.');
+        }
+        if (!Number.isFinite(terrainBuffer) || terrainBuffer < 500 || terrainBuffer > 5000
+            || !Number.isFinite(visibility) || visibility < 3 || visibility > 20) {
+            throw new Error('Set a terrain buffer from 500–5,000 ft and minimum visibility from 3–20 SM.');
+        }
+        if (!Number.isInteger(minimumAltitude) || !Number.isInteger(maximumAltitude)
+            || minimumAltitude < 500 || maximumAltitude > 12500 || maximumAltitude < minimumAltitude
+            || minimumAltitude % 500 || maximumAltitude % 500) {
+            throw new Error('Use altitudes from 500–12,500 ft MSL in 500 ft increments.');
+        }
+        const points = waypoints.map((point, index) => ({ ...point, name: point.name.trim() || `Waypoint ${index + 1}` }));
+        const altitudes = Array.from({ length: (maximumAltitude - minimumAltitude) / 500 + 1 },
+            (_, index) => minimumAltitude + index * 500);
+        return { outbound: sampleRoute(points), inbound: roundTrip ? sampleRoute([...points].reverse()) : undefined,
+            limits: { terrainBuffer, visibility }, altitudes };
+    }
+
+    function loadAirspaces(route: Route, signal: AbortSignal) {
+        return fetchAirspaces(route.stations, signal).catch((): AirspaceReport => ({
+            spans: [], unavailable: ['Class B/C/D', 'Special-use airspace'],
+        }));
+    }
+
     async function analyze() {
+        await tick();
         if (pending) return;
         planError = '';
         const request = new AbortController();
         try {
-            if (waypoints.length < 2) throw new Error('Add a departure and a destination first.');
-            if (!Number.isFinite(terrainBuffer) || terrainBuffer < 500 || terrainBuffer > 5000
-                || !Number.isFinite(visibility) || visibility < 3 || visibility > 20) {
-                throw new Error('Set a terrain buffer from 500–5,000 ft and minimum visibility from 3–20 SM.');
-            }
-            if (!Number.isInteger(minimumAltitude) || !Number.isInteger(maximumAltitude)
-                || minimumAltitude < 500 || maximumAltitude > 12500 || maximumAltitude < minimumAltitude
-                || minimumAltitude % 500 || maximumAltitude % 500) {
-                throw new Error('Use altitudes from 500–12,500 ft MSL in 500 ft increments.');
-            }
-            const routePoints = waypoints.map((point, index) => ({ ...point, name: point.name.trim() || `Waypoint ${index + 1}` }));
-            const outbound = trip('Outbound', routePoints, outboundUtc, outboundSpeed);
+            const settings = readPlanSettings();
+            const { altitudes, limits } = settings;
+            const outbound = trip('Outbound', settings.outbound, outboundUtc, outboundSpeed);
             const trips = [outbound];
-            if (roundTrip) {
-                const inbound = trip('Return', [...routePoints].reverse(), returnUtc, returnSpeed);
+            if (settings.inbound) {
+                const inbound = trip('Return', settings.inbound, returnUtc, returnSpeed);
                 if (inbound.departure < outbound.arrival) throw new Error('Schedule the return after the estimated outbound arrival.');
                 trips.push(inbound);
             }
-            const altitudes = Array.from({ length: (maximumAltitude - minimumAltitude) / 500 + 1 },
-                (_, index) => minimumAltitude + index * 500);
-            const limits = { terrainBuffer, visibility };
             const planKey = key;
             pending = request;
+            pendingKind = 'analysis';
+            pendingMessage = 'Loading weather and FAA airspace along the route…';
             plan = undefined;
             activeTrip = 0;
             selection = 0;
-            const airspaces = fetchAirspaces(outbound.route.stations, request.signal).catch((): AirspaceReport => ({
-                spans: [], unavailable: ['Class B/C/D', 'Special-use airspace'],
-            }));
+            const airspaces = loadAirspaces(outbound.route, request.signal);
             const weather = Promise.all(trips.map(async flight => {
                 const { route, departure, arrival, speed } = flight;
                 const forecasts = await fetchForecasts(route.stations, departure, arrival, request.signal);
@@ -200,6 +240,81 @@
         } finally {
             pending = undefined;
         }
+    }
+
+    async function findDepartureWindows() {
+        await tick();
+        if (pending) return;
+        scanError = '';
+        const request = new AbortController();
+        try {
+            const settings = readPlanSettings();
+            const start = Date.parse(`${scanStartUtc}Z`);
+            const deadline = Date.parse(`${scanDeadlineUtc}Z`);
+            if (!Number.isFinite(start) || start < Date.now() - 60_000) throw new Error('Enter a future earliest departure in UTC.');
+            if (!Number.isFinite(deadline) || deadline <= start || deadline > Date.now() + 6 * 24 * hour) {
+                throw new Error('Enter an arrival deadline after departure and within the six-day forecast window.');
+            }
+            if (deadline - start > 48 * hour) throw new Error('Scan a window of up to 48 hours at a time.');
+            if (settings.inbound && (!Number.isInteger(stayMinutes) || stayMinutes < 0 || stayMinutes > 1440)) {
+                throw new Error('Enter a minimum stay from 0 to 1,440 minutes.');
+            }
+            const schedule = scheduleTimes(start, deadline, duration(settings.outbound.nm, outboundSpeed),
+                settings.inbound ? duration(settings.inbound.nm, returnSpeed) : null, stayMinutes, scanStep);
+            if (!schedule.outbound.length || (settings.inbound && !schedule.inbound.length)) {
+                throw new Error('No schedule fits the route, minimum stay and arrival deadline.');
+            }
+            const savedKey = scanKey;
+            const { limits, altitudes } = settings;
+            const routes = settings.inbound ? [settings.outbound, settings.inbound] : [settings.outbound];
+            const speeds = [outboundSpeed, returnSpeed];
+            const stations = routes.flatMap(route => route.stations);
+            pending = request;
+            pendingKind = 'scan';
+            pendingMessage = 'Loading hourly weather for the full scan window…';
+            scan = undefined;
+            const airspaces = loadAirspaces(settings.outbound, request.signal);
+            const forecasts = await fetchForecasts(stations, start, deadline, request.signal);
+            pendingMessage = 'Screening departures and pairing return times…';
+            let offset = 0;
+            const legs = routes.map((route, index): ScannedLeg => {
+                const end = offset + route.stations.length;
+                const leg = { route, stations: route.stations, speed: speeds[index], forecasts: forecasts.slice(offset, end) };
+                offset = end;
+                return leg;
+            });
+            const outbound = await screenDepartures(legs[0], schedule.outbound, altitudes, limits, request.signal);
+            const inbound = legs[1] ? await screenDepartures(legs[1], schedule.inbound, altitudes, limits, request.signal) : [];
+            const pairs = rankPairs(outbound, inbound, schedule.minimumStay, Boolean(legs[1]));
+            if (!pairs.length) throw new Error('No sampled schedule fits. Widen the window or choose a finer interval.');
+            const airspace = await airspaces;
+            if (!request.signal.aborted) scan = { key: savedKey, legs, outbound, inbound, pairs,
+                minimumStay: schedule.minimumStay, altitudes, limits, airspace };
+        } catch (error) {
+            if (!request.signal.aborted) scanError = error instanceof Error ? error.message : 'Could not scan departure windows.';
+            request.abort();
+        } finally {
+            pending = undefined;
+        }
+    }
+
+    async function applyPair(pair: Pair) {
+        await tick();
+        const result = scan;
+        if (!result || result.key !== scanKey || pending) return;
+        const times = pair.inbound ? [pair.outbound, pair.inbound] : [pair.outbound];
+        outboundUtc = utcInput(pair.outbound.departure);
+        if (pair.inbound) returnUtc = utcInput(pair.inbound.departure);
+        activeTrip = 0;
+        selection = 0;
+        const trips = result.legs.map((leg, index) => ({ ...times[index], label: index ? 'Return' : 'Outbound',
+            route: leg.route, speed: leg.speed, columns: buildColumns(leg.stations, leg.forecasts, times[index].departure,
+                leg.speed, result.altitudes, result.limits),
+            airspace: index ? reverseAirspaces(result.airspace, leg.route.nm) : result.airspace }));
+        planError = '';
+        plan = { key: JSON.stringify([routeKey, outboundUtc, returnUtc]), altitudes: result.altitudes, trips };
+        await tick();
+        resultsPanel?.scrollIntoView({ block: 'start', inline: 'nearest' });
     }
 </script>
 
@@ -273,14 +388,44 @@
 
         <div class="actions">
             <button type="submit" class="primary" disabled={Boolean(pending) || waypoints.length < 2}>Analyze route weather</button>
-            {#if pending}<button type="button" on:click={() => pending?.abort()}>Cancel</button>{/if}
+            {#if pending && pendingKind === 'analysis'}<button type="button" on:click={() => pending?.abort()}>Cancel</button>{/if}
         </div>
-        {#if pending}<p role="status" class="muted">Loading weather and FAA airspace along the route…</p>{/if}
+        {#if pending && pendingKind === 'analysis'}<p role="status" class="muted">{pendingMessage}</p>{/if}
         {#if planError}<p role="alert" class="alert">{planError}</p>{/if}
     </form>
 
+    <details class="scan-tool">
+        <summary>Find departure windows</summary>
+        <form on:submit|preventDefault={findDepartureWindows}>
+            <fieldset disabled={Boolean(pending)}>
+                <legend>Scan schedule (UTC)</legend>
+                <div class="limits">
+                    <label>Earliest departure<input type="datetime-local" bind:value={scanStartUtc} required /></label>
+                    <label>{roundTrip ? 'Latest arrival home' : 'Latest arrival'}<input type="datetime-local" bind:value={scanDeadlineUtc} required /></label>
+                    {#if roundTrip}<label>Minimum stay (min)<input type="number" min="0" max="1440" bind:value={stayMinutes} required /></label>{/if}
+                    <label>Scan interval
+                        <select bind:value={scanStep}><option value={30}>30 minutes</option><option value={60}>60 minutes</option></select>
+                    </label>
+                </div>
+                <p class="muted">Scans up to 48 hours using the route, ground speeds, and planning limits above.</p>
+            </fieldset>
+            <div class="actions">
+                <button type="submit" class="primary" disabled={Boolean(pending) || waypoints.length < 2}>Scan departures</button>
+                {#if pending && pendingKind === 'scan'}<button type="button" on:click={() => pending?.abort()}>Cancel</button>{/if}
+            </div>
+            {#if pending && pendingKind === 'scan'}<p role="status" class="muted">{pendingMessage}</p>{/if}
+            {#if scanError}<p role="alert" class="alert">{scanError}</p>{/if}
+        </form>
+        {#if scan && scan.key === scanKey}
+            <DepartureResults outbound={scan.outbound} inbound={scan.inbound} pairs={scan.pairs}
+                minimumStay={scan.minimumStay} stepMinutes={scanStep} onApply={applyPair} />
+        {:else if scan}
+            <p class="muted">The route or scan limits changed. Run a new scan to compare schedules.</p>
+        {/if}
+    </details>
+
     {#if plan && plan.key === key}
-        <div class="results">
+        <div class="results" bind:this={resultsPanel}>
             <CrossSection columns={plan.trips[activeTrip].columns} legs={plan.trips[activeTrip].route.legs}
                 altitudes={plan.altitudes} airspace={plan.trips[activeTrip].airspace} bind:selection>
                 <div slot="directions" class="trip-picker" aria-label="Forecast direction">
@@ -320,6 +465,7 @@
     label { display: grid; gap: .25rem; min-width: 0; font-size: .88rem; }
     input:not([type=checkbox]) { box-sizing: border-box; width: 100%; min-width: 0; background: #101e28; }
     input:not([type=checkbox]), button, .upload { color: inherit; padding: .42rem .55rem; border: 1px solid #5e7d89; border-radius: 5px; }
+    select { color: inherit; color-scheme: dark; background: #101e28; padding: .42rem .55rem; border: 1px solid #5e7d89; border-radius: 5px; }
     input { color-scheme: dark; }
     input[type=checkbox] { accent-color: #9edee3; }
     button, .upload { background: #253d4b; cursor: pointer; }
@@ -340,6 +486,9 @@
     .muted, .sources { font-size: .86rem; }
     .sources p { margin-top: .55rem; }
     summary { cursor: pointer; }
+    .scan-tool { border: 1px solid #486471; border-radius: 7px; padding: .7rem; min-width: 0; }
+    .scan-tool > summary { font-weight: 700; }
+    .scan-tool form, .scan-tool :global(.departure-results) { margin-top: .7rem; }
     a { color: #a8e5ec; text-decoration: underline; }
     .alert { color: #ffd1a2; }
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import type { Leg } from './route';
     import { airspaceKinds, type AirspaceKind, type AirspaceReport, type AirspaceSpan } from './airspace';
     import { interpolateProfile, rankedAltitudes, type Column } from './weather';
@@ -21,7 +22,9 @@
     let width = 0;
     let height = 0;
     let selectedAltitude: number | null = null;
-    let panel: HTMLDialogElement;
+    let dock: HTMLDivElement;
+    let content: HTMLElement;
+    let windowPanel: HTMLDialogElement | undefined;
     let expandButton: HTMLButtonElement;
     let expanded = false;
     let showFreezing = true;
@@ -54,24 +57,46 @@
     }
 
     function toggleExpanded() {
-        if (expanded) {
-            panel.close();
+        if (windowPanel) {
+            closeExpanded();
             return;
         }
-        // The same dialog lives inline until promoted to the browser's top layer.
-        panel.close();
-        panel.showModal();
-        expanded = true;
-        panel.scrollTop = 0;
-        expandButton.focus({ preventScroll: true });
+        const dialog = document.createElement('dialog');
+        dialog.className = 'windyflight-expanded-chart';
+        dialog.setAttribute('aria-labelledby', 'windyflight-cross-section-heading');
+        dialog.addEventListener('close', onDialogClose);
+        document.body.append(dialog);
+        windowPanel = dialog;
+        dialog.append(content);
+        try {
+            dialog.showModal();
+            expanded = true;
+            expandButton.focus({ preventScroll: true });
+        } catch {
+            // Keep the chart usable if the host prevents native modal dialogs.
+            dialog.setAttribute('open', '');
+            dialog.addEventListener('keydown', event => {
+                if (event.key === 'Escape') closeExpanded();
+            });
+            expanded = true;
+            expandButton.focus({ preventScroll: true });
+        }
     }
 
-    function restoreInline() {
-        if (!expanded || panel.open) return;
+    function closeExpanded(restoreFocus = true) {
+        if (!windowPanel) return;
+        const dialog = windowPanel;
+        windowPanel = undefined;
         expanded = false;
-        panel.show();
-        expandButton.focus({ preventScroll: true });
+        dock.append(content);
+        dialog.removeEventListener('close', onDialogClose);
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        if (restoreFocus) expandButton.focus({ preventScroll: true });
     }
+
+    function onDialogClose() { closeExpanded(); }
+    onDestroy(() => closeExpanded(false));
 
     function inspectChart(event: MouseEvent) {
         const rect = chart.getBoundingClientRect();
@@ -93,8 +118,8 @@
     }
 </script>
 
-<dialog open bind:this={panel} on:close={restoreInline} aria-labelledby="windyflight-cross-section-heading" class="cross-section-panel">
-<section class="result">
+<div bind:this={dock} class="cross-section-dock">
+<section bind:this={content} class="result" class:expanded>
     <header>
         <div class="chart-title">
             <h3 id="windyflight-cross-section-heading">Weather cross-section</h3>
@@ -260,16 +285,15 @@
         </details>
     {/if}
 </section>
-</dialog>
+</div>
 
 <style>
-    .cross-section-panel { box-sizing: border-box; color: #edf7f7; background: #172733; color-scheme: dark; }
-    .cross-section-panel:not(:modal) { position: static; inset: auto; margin: 0; width: 100%; max-width: none; padding: 0; border: 0; overflow: visible; }
-    .cross-section-panel:modal { position: fixed; inset: 0; margin: auto; width: min(96vw, 1480px); height: 94dvh; max-width: none; max-height: none; border: 1px solid #577585; border-radius: 12px; padding: clamp(.7rem, 2vw, 1.5rem); overflow: auto; overscroll-behavior: contain; }
-    .cross-section-panel::backdrop { background: #07121ccd; }
+    .cross-section-dock { min-width: 0; }
+    :global(dialog.windyflight-expanded-chart[open]) { position: fixed; inset: 0; z-index: 2147483647; margin: auto; box-sizing: border-box; width: min(96vw, 1480px); height: 94dvh; max-width: none; max-height: none; border: 1px solid #577585; border-radius: 12px; padding: clamp(.7rem, 2vw, 1.5rem); overflow: auto; overscroll-behavior: contain; background: #172733; color: #edf7f7; color-scheme: dark; }
+    :global(dialog.windyflight-expanded-chart::backdrop) { background: #07121ccd; }
     .result { display: grid; gap: .7rem; min-width: 0; }
     header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
-    .cross-section-panel:modal header { position: sticky; top: 0; z-index: 1; background: #172733; padding-block: .3rem; }
+    .expanded header { position: sticky; top: 0; z-index: 1; background: #172733; padding-block: .3rem; }
     .chart-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .65rem; }
     .expand { font-weight: 650; }
     h3, p { margin: 0; }
@@ -289,7 +313,7 @@
     .plot { min-width: 0; overflow: hidden; border: 1px solid #577585; border-radius: 7px; }
     .chart-target { display: block; width: 100%; padding: 0; border: 0; background: #112332; cursor: crosshair; }
     canvas { display: block; width: 100%; height: clamp(260px, 42vh, 390px); }
-    .cross-section-panel:modal canvas { height: clamp(255px, 60dvh, 760px); }
+    .expanded canvas { height: clamp(255px, 60dvh, 760px); }
     .missing { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #5a7385 3px 4px); }
     .cross-section-key { display: flex; flex-wrap: wrap; gap: .35rem .7rem; padding: .55rem .6rem; background: #112332; color: #e1edf6; border: 1px solid #577585; border-radius: 5px; font-size: .78rem; }
     .cross-section-key span { display: inline-flex; align-items: center; gap: .3rem; }
