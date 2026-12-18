@@ -1,4 +1,4 @@
-import { interpolateProfile, type Column } from './weather';
+import { freezingAltitude, interpolateProfile, type Column } from './weather';
 
 export const weatherViews = {
     cloud: { name: 'Clouds', legend: ['0–14%', '15–34%', '35–69%', '70–100%'], colors: ['#173754', '#537591', '#9db6c8', '#edf5fa'] },
@@ -10,6 +10,7 @@ export type WeatherView = keyof typeof weatherViews;
 export const missingColor = '#233546';
 export const terrainColor = '#584735';
 export const flagColor = '#f3a365';
+export const freezingColor = '#eac2fa';
 const accentColor = '#fae38e';
 const textColor = '#c2d3e0';
 
@@ -32,7 +33,7 @@ function bucket(value: number, view: WeatherView) {
 }
 
 export function paintProfile(canvas: HTMLCanvasElement, width: number, height: number, columns: Column[], view: WeatherView,
-    selection: number, ceiling: number, comparison: number | null) {
+    selection: number, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined) {
     if (width < 100 || height < 100 || !columns.length) return;
     const pixelRatio = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * pixelRatio);
@@ -109,15 +110,40 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     ctx.setLineDash([4, 4]);
     const fixes = columns.filter((column, index) => column.waypoint && column.nm !== columns[index - 1]?.nm);
     fixes.forEach(fix => line(ctx, x(fix.nm), top, x(fix.nm), bottom, '#d8e6f57a'));
-    if (comparison !== null) line(ctx, left, y(comparison), right, y(comparison), accentColor);
+    if (comparison !== null && comparison <= ceiling) line(ctx, left, y(comparison), right, y(comparison), accentColor);
     ctx.setLineDash([]);
+    if (showFreezing) {
+        ctx.lineWidth = 2;
+        const crossings = columns.map(column => freezingAltitude(column.profile));
+        columns.forEach((column, index) => {
+            const altitude = crossings[index];
+            if (altitude === null || altitude < 0 || altitude > ceiling) return;
+            const at = x(column.nm);
+            ctx.fillStyle = freezingColor;
+            ctx.fillRect(at - 1.5, y(altitude) - 1.5, 3, 3);
+            const previous = crossings[index - 1];
+            if (index && previous !== null && previous >= 0 && previous <= ceiling) {
+                line(ctx, x(columns[index - 1].nm), y(previous), at, y(altitude), freezingColor);
+            }
+        });
+        ctx.lineWidth = 1;
+    }
     const cursor = x((columns[selection] ?? columns[0]).nm);
     line(ctx, cursor, top, cursor, bottom, '#c2f8ff');
+    if (probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= ceiling) {
+        ctx.beginPath();
+        ctx.arc(cursor, y(probe), 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#112332';
+        ctx.fill();
+        ctx.strokeStyle = '#c2f8ff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
     ctx.restore();
 
     ctx.strokeStyle = '#718b9d';
     ctx.strokeRect(left, top, right - left, bottom - top);
-    ctx.font = '11px system-ui, sans-serif';
+    ctx.font = `${width >= 800 ? 13 : 11}px system-ui, sans-serif`;
     ctx.fillStyle = textColor;
     ctx.textAlign = 'left';
     ctx.fillText('ft MSL', 8, top - 7);
@@ -132,7 +158,7 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         ctx.fillRect(start, bottom + 2, end - start, 5);
     });
     ctx.fillStyle = textColor;
-    const divisions = width < 400 ? 2 : 4;
+    const divisions = width < 400 ? 2 : width < 800 ? 4 : 8;
     for (let index = 0; index <= divisions; index++) {
         const fraction = index / divisions;
         const at = x(total * fraction);

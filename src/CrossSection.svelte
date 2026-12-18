@@ -1,7 +1,7 @@
 <script lang="ts">
     import type { Leg } from './route';
-    import { rankedAltitudes, type Column } from './weather';
-    import { flagColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
+    import { freezingAltitude, interpolateProfile, rankedAltitudes, type Column } from './weather';
+    import { flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
         weatherViews, type WeatherView } from './crossSection';
 
     export let columns: Column[];
@@ -19,6 +19,11 @@
     let width = 0;
     let height = 0;
     let selectedAltitude: number | null = null;
+    let panel: HTMLDialogElement;
+    let expandButton: HTMLButtonElement;
+    let expanded = false;
+    let showFreezing = false;
+    let probe: number | undefined;
 
     $: station = columns[selection] ?? columns[0];
     $: end = columns[columns.length - 1];
@@ -30,20 +35,57 @@
         ? [{ column, index }] : []);
     $: comparison = selectedAltitude !== null && ranked.some(option => option.altitude === selectedAltitude)
         ? selectedAltitude : null;
-    $: if (chart && width && height) paintProfile(chart, width, height, columns, view, selection, ceiling, comparison);
+    $: sampleFreezing = showFreezing ? freezingAltitude(station.profile) : null;
+    $: probeBelowTerrain = probe !== undefined && station.terrain !== null && probe <= station.terrain;
+    $: reading = probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= 18000 && !probeBelowTerrain
+        ? interpolateProfile(station.profile, probe) : null;
+    $: if (chart && width && height) {
+        paintProfile(chart, width, height, columns, view, selection, ceiling, comparison, showFreezing, probe);
+    }
+
+    function toggleExpanded() {
+        if (expanded) {
+            panel.close();
+            return;
+        }
+        // The same dialog lives inline until promoted to the browser's top layer.
+        panel.close();
+        panel.showModal();
+        expanded = true;
+        panel.scrollTop = 0;
+        expandButton.focus({ preventScroll: true });
+    }
+
+    function restoreInline() {
+        if (!expanded || panel.open) return;
+        expanded = false;
+        panel.show();
+        expandButton.focus({ preventScroll: true });
+    }
 
     function inspectChart(event: MouseEvent) {
         const rect = chart.getBoundingClientRect();
-        const { left, right } = plotBounds(rect.width, rect.height);
-        selection = stationAt(columns, (event.clientX - rect.left - left) / (right - left));
+        const { left, right, top, bottom } = plotBounds(rect.width, rect.height);
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        if (x < left || x > right) return;
+        selection = stationAt(columns, (x - left) / (right - left));
+        if (y >= top && y <= bottom) probe = Math.round((bottom - y) / (bottom - top) * ceiling / 100) * 100;
     }
 </script>
 
-<section aria-label="Forecast cross-section" class="result">
+<dialog open bind:this={panel} on:close={restoreInline} aria-labelledby="windyflight-cross-section-heading" class="cross-section-panel">
+<section class="result">
     <header>
-        <h3>Weather cross-section</h3>
-        <span>{end.nm.toFixed(end.nm < 10 ? 1 : 0)} NM · {utcTime(columns[0].eta)}–{utcTime(end.eta)}</span>
+        <div class="chart-title">
+            <h3 id="windyflight-cross-section-heading">Weather cross-section</h3>
+            <span>{end.nm.toFixed(end.nm < 10 ? 1 : 0)} NM · {utcTime(columns[0].eta)}–{utcTime(end.eta)}</span>
+        </div>
+        <button type="button" class="expand" bind:this={expandButton} on:click={toggleExpanded}>
+            {expanded ? 'Return to planner' : 'Expand chart'}
+        </button>
     </header>
+    <slot name="directions" />
     <div class="chart-controls">
         <div class="view-switch" aria-label="Weather layer">
             {#each views as layer}
@@ -56,10 +98,25 @@
                 <option value={15000}>15,000 ft</option><option value={18000}>18,000 ft</option>
             </select>
         </label>
+        <label class="overlays"><input type="checkbox" bind:checked={showFreezing} /> 0°C line</label>
+    </div>
+    <div class="chart-probe" aria-label="Weather at selected altitude">
+        <label>Inspect altitude (ft MSL)<input type="number" min="0" max="18000" step="100" placeholder="Click chart or enter altitude" bind:value={probe}
+            on:change={() => { if (probe !== undefined && probe > ceiling && probe <= 18000) ceiling = probe <= 9000 ? 9000 : probe <= 15000 ? 15000 : 18000; }} /></label>
+        {#if reading}
+            <div class="probe-reading" aria-live="polite">
+                <strong>{station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
+                <span>{reading.cloud === null ? 'Cloud unavailable' : `${Math.round(reading.cloud)}% cloud`} ·
+                    {reading.temperature === null ? 'Temperature unavailable' : `${reading.temperature.toFixed(1)}°C`} ·
+                    {reading.headwind === null ? 'Wind unavailable' : wind(reading.headwind)}</span>
+            </div>
+        {:else if probeBelowTerrain}
+            <span class="alert">At or below sampled terrain at {station.nm.toFixed(1)} NM.</span>
+        {/if}
     </div>
     <div class="plot" bind:clientWidth={width}>
         <button type="button" class="chart-target" tabindex="-1" on:click={inspectChart}
-            aria-label={`${weatherViews[view].name} cross-section. Use the route sample slider for keyboard navigation.`}>
+            aria-label={`${weatherViews[view].name} cross-section. Use the route sample and altitude fields for keyboard navigation.`}>
             <canvas bind:this={chart} bind:clientHeight={height} aria-hidden="true"></canvas>
         </button>
     </div>
@@ -70,9 +127,10 @@
         <span><i style:background={terrainColor}></i>Sampled terrain</span>
         <span><i class="missing" style:background-color={missingColor}></i>No model coverage</span>
         <span><i style:background={flagColor}></i>Surface or daylight flag</span>
+        {#if showFreezing}<span><i style:background={freezingColor}></i>Lowest modeled 0°C crossing</span>{/if}
         {#if comparison !== null}<span class="comparison">Dashed line · {ft(comparison)} ft MSL</span>{/if}
     </div>
-    <p class="muted">Forecast slices use each point’s ETA. Shading between model levels is interpolated. Terrain is sampled along the route.</p>
+    <p class="muted">Forecast slices use each point’s ETA. Weather between model levels is interpolated. Terrain is sampled along the route.</p>
     <ol class="fixes" aria-label="Waypoint passage times">
         {#each waypoints as { column, index }, label}
             <li><button type="button" aria-pressed={selection === index} on:click={() => selection = index}>
@@ -90,6 +148,10 @@
             visibility {station.visibility === null ? 'unavailable' : `${station.visibility.toFixed(1)} SM`} ·
             low cloud cover {station.lowCloud === null ? 'unavailable' : `${Math.round(station.lowCloud)}%`}</p>
         {#if station.flags.length}<p class="alert">{station.flags.join(' · ')}</p>{/if}
+        {#if showFreezing}
+            <p>{sampleFreezing === null ? 'No 0°C crossing resolved in the modeled profile.'
+                : `Lowest modeled 0°C crossing at ${ft(sampleFreezing)} ft MSL.`}</p>
+        {/if}
         <details>
             <summary>Weather at cruise altitudes</summary>
             <table aria-label="Selected forecast column">
@@ -137,22 +199,35 @@
         </details>
     {/if}
 </section>
+</dialog>
 
 <style>
-    .result { display: grid; gap: .7rem; }
-    header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem; }
+    .cross-section-panel { box-sizing: border-box; color: #edf7f7; background: #172733; color-scheme: dark; }
+    .cross-section-panel:not(:modal) { position: static; inset: auto; margin: 0; width: 100%; max-width: none; padding: 0; border: 0; overflow: visible; }
+    .cross-section-panel:modal { position: fixed; inset: 0; margin: auto; width: min(96vw, 1480px); height: 94dvh; max-width: none; max-height: none; border: 1px solid #577585; border-radius: 12px; padding: clamp(.7rem, 2vw, 1.5rem); overflow: auto; overscroll-behavior: contain; }
+    .cross-section-panel::backdrop { background: #07121ccd; }
+    .result { display: grid; gap: .7rem; min-width: 0; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+    .cross-section-panel:modal header { position: sticky; top: 0; z-index: 1; background: #172733; padding-block: .3rem; }
+    .chart-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .65rem; }
+    .expand { font-weight: 650; }
     h3, p { margin: 0; }
     .muted, header span, small { color: #bacbd7; font-size: .88em; }
     .chart-controls { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: .5rem; }
     .view-switch { display: flex; flex-wrap: wrap; gap: .25rem; }
-    button, select { color: #ecf6fa; background: #213b4b; padding: .35rem .5rem; border: 1px solid #577888; border-radius: 5px; }
+    button, select, input[type=number] { color: #ecf6fa; background: #213b4b; padding: .35rem .5rem; border: 1px solid #577888; border-radius: 5px; }
     button { cursor: pointer; }
     button[aria-pressed=true] { background: #a6d9e8; color: #122a38; }
     button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #fae38e; outline-offset: 2px; }
-    .scale { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .81rem; }
+    .scale, .overlays { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .81rem; }
+    .overlays input { width: auto; }
+    .chart-probe { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem 1rem; padding: .55rem; background: #1e3543; border-radius: 5px; font-size: .84rem; }
+    .chart-probe label, .probe-reading { display: grid; gap: .15rem; }
+    .chart-probe input { width: min(100%, 12rem); box-sizing: border-box; }
     .plot { min-width: 0; overflow: hidden; border: 1px solid #577585; border-radius: 7px; }
     .chart-target { display: block; width: 100%; padding: 0; border: 0; background: #112332; cursor: crosshair; }
     canvas { display: block; width: 100%; height: clamp(260px, 42vh, 390px); }
+    .cross-section-panel:modal canvas { height: clamp(255px, 60dvh, 760px); }
     .missing { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #5a7385 3px 4px); }
     .cross-section-key { display: flex; flex-wrap: wrap; gap: .35rem .7rem; padding: .55rem .6rem; background: #112332; color: #e1edf6; border: 1px solid #577585; border-radius: 5px; font-size: .78rem; }
     .cross-section-key span { display: inline-flex; align-items: center; gap: .3rem; }

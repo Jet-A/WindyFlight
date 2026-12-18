@@ -6,6 +6,7 @@ const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 
 const fields = [...surfaceFields, ...levels.flatMap(level => profileFields.map(field => `${field}_${level}hPa`))];
 const hour = 3_600_000;
 const feetPerMeter = 3.28084;
+const maxProfileGap = 4500;
 
 interface Forecast {
     elevation: number | null;
@@ -101,7 +102,7 @@ function layersAt(forecast: Forecast, index: number, terrain: number, course: nu
 export function interpolateProfile(layers: Layer[], altitude: number) {
     const lower = layers.filter(layer => layer.altitude <= altitude).at(-1);
     const upper = layers.find(layer => layer.altitude >= altitude);
-    if (!lower || !upper || upper.altitude - lower.altitude > 4500) {
+    if (!lower || !upper || upper.altitude - lower.altitude > maxProfileGap) {
         return { cloud: null, temperature: null, headwind: null };
     }
     const fraction = upper === lower ? 0 : (altitude - lower.altitude) / (upper.altitude - lower.altitude);
@@ -111,6 +112,21 @@ export function interpolateProfile(layers: Layer[], altitude: number) {
         return from === null || to === null ? null : from + fraction * (to - from);
     };
     return { cloud: interpolate('cloud'), temperature: interpolate('temperature'), headwind: interpolate('headwind') };
+}
+
+export function freezingAltitude(layers: Layer[]) {
+    for (let index = 0; index < layers.length; index++) {
+        const lower = layers[index];
+        const upper = layers[index + 1];
+        if (lower.temperature === 0) return lower.altitude;
+        if (!upper || lower.temperature === null || upper.temperature === null
+            || upper.altitude - lower.altitude > maxProfileGap) continue;
+        if (lower.temperature * upper.temperature < 0) {
+            return lower.altitude + (upper.altitude - lower.altitude) * lower.temperature
+                / (lower.temperature - upper.temperature);
+        }
+    }
+    return null;
 }
 
 function estimate(layers: Layer[], altitude: number): Cell {

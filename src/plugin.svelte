@@ -273,17 +273,18 @@
 
     {#if plan && plan.key === key}
         <div class="results">
-            <div class="trip-picker" aria-label="Forecast direction">
-                {#each plan.trips as result, index}
-                    {@const options = rankedAltitudes(result.columns, plan.altitudes).length}
-                    <button type="button" aria-pressed={activeTrip === index} on:click={() => { activeTrip = index; selection = 0; }}>
-                        <strong>{result.label}</strong><small>{utcLabel(result.departure)} → {utcLabel(result.arrival)}</small>
-                        <small>{options ? `${options} ${options === 1 ? 'altitude' : 'altitudes'} to evaluate` : 'No altitude passed screening'}</small>
-                    </button>
-                {/each}
-            </div>
             <CrossSection columns={plan.trips[activeTrip].columns} legs={plan.trips[activeTrip].route.legs}
-                altitudes={plan.altitudes} bind:selection />
+                altitudes={plan.altitudes} bind:selection>
+                <div slot="directions" class="trip-picker" aria-label="Forecast direction">
+                    {#each plan.trips as result, index}
+                        {@const options = rankedAltitudes(result.columns, plan.altitudes).length}
+                        <button type="button" aria-pressed={activeTrip === index} on:click={() => { activeTrip = index; selection = 0; }}>
+                            <strong>{result.label}</strong><small>{utcLabel(result.departure)} → {utcLabel(result.arrival)}</small>
+                            <small>{options ? `${options} ${options === 1 ? 'altitude' : 'altitudes'} to evaluate` : 'No altitude passed screening'}</small>
+                        </button>
+                    {/each}
+                </div>
+            </CrossSection>
         </div>
     {:else if plan}
         <p class="muted" role="status">The plan changed. Analyze it again to refresh the forecast.</p>
