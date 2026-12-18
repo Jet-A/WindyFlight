@@ -1,0 +1,18 @@
+{
+    "name": "windy-plugin-windyflight",
+    "version": "0.1.0",
+    "description": "Windy plugin for VFR flight planning and vertical weather and cloud cross-sections",
+    "main": "dist/plugin.min.js",
+    "type": "module",
+    "scripts": {
+        "build": "rollup -c --environment SERVE:false",
+        "postbuild": "node -e \"require('node:fs').copyFileSync('package.json', 'dist/package.json')\"",
+        "start": "rollup -w -c"
+    },
+    "repository": "git+https://github.com/Jet-A/WindyFlight.git",
+    "bugs": "https://github.com/Jet-A/WindyFlight/issues",
+    "homepage": "https://github.com/Jet-A/WindyFlight#readme",
+    "dependencies": {
+        "@windycom/plugin-devtools": "^3.0.3"
+    }
+}
