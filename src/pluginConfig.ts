@@ -2,7 +2,7 @@ import type { ExternalPluginConfig } from '@windy/interfaces';
 
 const config: ExternalPluginConfig = {
     name: 'windy-plugin-windyflight',
-    version: '0.1.0',
+    version: '0.2.0',
     icon: '🔌',
     title: 'WindyFlight',
     description: 'VFR flight planning and vertical weather and cloud cross-sections.',

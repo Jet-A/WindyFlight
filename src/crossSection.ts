@@ -1,5 +1,7 @@
 import { airspaceKinds, displayLimit, type AirspaceSpan } from './airspace';
 import { interpolateProfile, type Column } from './weather';
+import { elevationAt, terrainProfile } from './terrain';
+import type { TerrainSample } from './route';
 
 export const weatherViews = {
     cloud: { name: 'Clouds', legend: ['0–14%', '15–34%', '35–69%', '70–100%'], colors: ['#173754', '#537591', '#9db6c8', '#edf5fa'] },
@@ -34,7 +36,7 @@ function bucket(value: number, view: WeatherView) {
 }
 
 export function paintProfile(canvas: HTMLCanvasElement, width: number, height: number, columns: Column[], view: WeatherView,
-    selection: number, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined,
+    cursorNM: number | null, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined,
     airspaces: AirspaceSpan[] = [], selectedAirspace = '') {
     if (width < 100 || height < 100 || !columns.length) return;
     const pixelRatio = window.devicePixelRatio || 1;
@@ -88,8 +90,9 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     });
 
     // Draw terrain only between pairs of samples with an available elevation.
-    columns.slice(1).forEach((column, index) => {
-        const previous = columns[index];
+    const terrain = terrainProfile(columns);
+    terrain.slice(1).forEach((column, index) => {
+        const previous = terrain[index];
         if (previous.terrain === null || column.terrain === null) return;
         const before = x(previous.nm);
         const after = x(column.nm);
@@ -106,7 +109,7 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     });
 
     for (const span of airspaces) {
-        if (!span.exclusion) paintAirspace(ctx, span, columns, x, y, ceiling, span.id === selectedAirspace);
+        if (!span.exclusion) paintAirspace(ctx, span, terrain, x, y, ceiling, span.id === selectedAirspace);
     }
 
     const altitudeTick = ceiling <= 8000 ? 2000 : 3000;
@@ -137,8 +140,25 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
     }
-    const cursor = x((columns[selection] ?? columns[0]).nm);
-    line(ctx, cursor, top, cursor, bottom, '#c2f8ff');
+    // The 3D renderer reuses the plot as a texture and draws its own projected cursor.
+    if (cursorNM === null) {
+        ctx.restore();
+        return;
+    }
+    const cursor = x(cursorNM);
+    ctx.lineWidth = 3;
+    line(ctx, cursor, top, cursor, bottom, '#112332');
+    ctx.lineWidth = 1.5;
+    line(ctx, cursor, top, cursor, bottom, '#ffce56');
+    const ground = elevationAt(terrain, cursorNM);
+    if (ground !== null && ground <= ceiling) {
+        ctx.beginPath();
+        ctx.arc(cursor, y(ground), 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffce56';
+        ctx.fill();
+        ctx.strokeStyle = '#112332';
+        ctx.stroke();
+    }
     if (probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= ceiling) {
         ctx.beginPath();
         ctx.arc(cursor, y(probe), 4, 0, Math.PI * 2);
@@ -190,19 +210,13 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     });
 }
 
-function paintAirspace(ctx: CanvasRenderingContext2D, span: AirspaceSpan, columns: Column[],
+function paintAirspace(ctx: CanvasRenderingContext2D, span: AirspaceSpan, columns: TerrainSample[],
     x: (distance: number) => number, y: (altitude: number) => number, ceiling: number, selected: boolean) {
     const color = airspaceKinds[span.kind].color;
     const stops = [span.entry, ...columns.filter(column => column.nm > span.entry && column.nm < span.exit)
         .map(column => column.nm), span.exit];
     const shape = [...new Set(stops)].map(nm => {
-        const found = columns.findIndex(column => column.nm >= nm);
-        const next = found === -1 ? columns.length - 1 : found;
-        const to = columns[next];
-        const from = columns[Math.max(0, next - 1)];
-        const terrain = to.nm <= nm || from === to ? to.terrain
-            : from.terrain === null || to.terrain === null ? null
-                : from.terrain + (to.terrain - from.terrain) * (nm - from.nm) / (to.nm - from.nm);
+        const terrain = elevationAt(columns, nm);
         const lower = displayLimit(span.floor, terrain);
         const upper = displayLimit(span.ceiling, terrain);
         if (lower === null || upper === null) return null;

@@ -177,6 +177,7 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
         const profile = layers[nearest] ?? [];
         const modeledFreezing = value(forecast, 'freezing_level_height', times[nearest]);
         const freezingLevel = modeledFreezing === null ? freezingAltitude(profile) : modeledFreezing * feetPerMeter;
+        const ridge = Math.max(...(station.terrainAhead ?? []).map(point => point.terrain ?? -Infinity));
         const cells = altitudes.map(altitude => {
             if (terrain !== null && altitude <= terrain) {
                 return { cloud: null, temperature: null, headwind: null, issue: 'At or below sampled terrain' };
@@ -187,6 +188,7 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
             if (estimates.some(cell => cell.issue === 'Missing vertical data')) issue = 'Missing vertical data';
             else if (!issue) issue = estimates.find(cell => cell.issue)?.issue ?? '';
             if (!issue && terrain !== null && altitude - terrain < limits.terrainBuffer) issue = 'Below sampled terrain buffer';
+            if (!issue && altitude - ridge < limits.terrainBuffer) issue = 'Terrain buffer exceeded before next sample';
             return { ...display, issue };
         });
         return { ...station, eta, terrain, visibility, lowCloud, flags, profile, freezingLevel,

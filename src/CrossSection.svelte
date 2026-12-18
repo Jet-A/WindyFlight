@@ -1,16 +1,22 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
-    import type { Leg } from './route';
+    import { onDestroy, tick } from 'svelte';
+    import { routePosition, type Leg, type Point } from './route';
+    import { elevationAt, terrainProfile } from './terrain';
     import { airspaceKinds, type AirspaceKind, type AirspaceReport, type AirspaceSpan } from './airspace';
-    import { interpolateProfile, rankedAltitudes, type Column } from './weather';
+    import { interpolateProfile, rankedAltitudes, type Column, type Limits } from './weather';
+    import { lanes, loadCorridor, paintCorridor, projection, weatherPlanes, type Corridor } from './corridor';
     import { flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
         weatherViews, type WeatherView } from './crossSection';
 
     export let columns: Column[];
+    export let speed: number;
+    export let limits: Limits;
     export let legs: Leg[];
     export let altitudes: number[];
     export let airspace: AirspaceReport;
-    export let selection = 0;
+    let selection = 0;
+    export let markProfile: (position: Point | null) => void;
+    export let locateProfile: (position: Point | null, panelTop: number) => void;
 
     const ft = (value: number) => Math.round(value).toLocaleString();
     const wind = (value: number) => Math.abs(Math.round(value)) < 1 ? 'Calm along track'
@@ -24,17 +30,31 @@
     let selectedAltitude: number | null = null;
     let dock: HTMLDivElement;
     let content: HTMLElement;
-    let windowPanel: HTMLDialogElement | undefined;
     let expandButton: HTMLButtonElement;
     let expanded = false;
+    let fullHeight = false;
+    let preview = false;
+    let cameraAngle = 24;
+    let corridor: Corridor | undefined;
+    let corridorError = '';
+    let request: AbortController | undefined;
+    let cursorNM = 0;
+    let pinned = false;
+    let animationFrame = 0;
     let showFreezing = true;
     let showAirspace = true;
     let airspaceFilter = 'all';
     let selectedAirspace = '';
     let probe: number | undefined;
 
+    $: resetCursor(columns);
     $: station = columns[selection] ?? columns[0];
     $: end = columns[columns.length - 1];
+    $: terrain = terrainProfile(columns);
+    $: ground = elevationAt(terrain, cursorNM);
+    $: position = routePosition(columns, cursorNM);
+    $: markProfile(position);
+    $: cursorTime = utcTime(columns[0].eta + cursorNM / end.nm * (end.eta - columns[0].eta));
     $: ranked = rankedAltitudes(columns, altitudes);
     $: flags = [...new Set(columns.flatMap(column => column.flags))];
     $: verticalGaps = columns.some(column => column.cells.some(cell => cell.issue === 'Missing vertical data'));
@@ -46,71 +66,134 @@
     $: visibleAirspaces = showAirspace ? airspace.spans.filter(span => airspaceFilter === 'all'
         || (airspaceFilter === 'class' ? ['B', 'C', 'D'].includes(span.kind) : !['B', 'C', 'D'].includes(span.kind))) : [];
     $: visibleKinds = [...new Set(visibleAirspaces.filter(span => !span.exclusion).map(span => span.kind))] as AirspaceKind[];
-    $: stationAirspaces = [...new Set(visibleAirspaces.filter(span => station.nm >= span.entry && station.nm <= span.exit)
+    $: stationAirspaces = [...new Set(visibleAirspaces.filter(span => cursorNM >= span.entry && cursorNM <= span.exit)
         .map(span => span.name))];
-    $: probeBelowTerrain = probe !== undefined && station.terrain !== null && probe <= station.terrain;
+    $: probeBelowTerrain = probe !== undefined && ground !== null && probe <= ground;
     $: reading = probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= 18000 && !probeBelowTerrain
         ? interpolateProfile(station.profile, probe) : null;
+    $: updateCorridor(preview, columns, speed, limits);
+    $: camera = projection(width, height, cameraAngle);
+    $: textures = corridor && width && height ? weatherPlanes(corridor, width, height, view, ceiling, showFreezing) : null;
     $: if (chart && width && height) {
-        paintProfile(chart, width, height, columns, view, selection, ceiling, comparison, showFreezing, probe,
+        if (textures) paintCorridor(chart, width, height, textures, camera, end.nm, cursorNM, ceiling, probe);
+        else paintProfile(chart, width, height, columns, view, cursorNM, ceiling, comparison, showFreezing, probe,
             visibleAirspaces, selectedAirspace);
     }
 
-    function toggleExpanded() {
-        if (windowPanel) {
-            closeExpanded();
-            return;
-        }
-        const dialog = document.createElement('dialog');
-        dialog.className = 'windyflight-expanded-chart';
-        dialog.setAttribute('aria-labelledby', 'windyflight-cross-section-heading');
-        dialog.addEventListener('close', onDialogClose);
-        document.body.append(dialog);
-        windowPanel = dialog;
-        dialog.append(content);
+    async function updateCorridor(enabled: boolean, route: Column[], groundSpeed: number, thresholds: Limits) {
+        request?.abort();
+        corridor = undefined;
+        corridorError = '';
+        if (!enabled) return;
+        const controller = new AbortController();
+        request = controller;
         try {
-            dialog.showModal();
-            expanded = true;
-            expandButton.focus({ preventScroll: true });
-        } catch {
-            // Keep the chart usable if the host prevents native modal dialogs.
-            dialog.setAttribute('open', '');
-            dialog.addEventListener('keydown', event => {
-                if (event.key === 'Escape') closeExpanded();
-            });
-            expanded = true;
-            expandButton.focus({ preventScroll: true });
+            const data = await loadCorridor(route, groundSpeed, thresholds,
+                AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]));
+            if (!controller.signal.aborted) corridor = data;
+        } catch (error) {
+            if (!controller.signal.aborted) corridorError = error instanceof Error ? error.message : 'Could not load side forecasts.';
         }
     }
 
-    function closeExpanded(restoreFocus = true) {
-        if (!windowPanel) return;
-        const dialog = windowPanel;
-        windowPanel = undefined;
-        expanded = false;
-        dock.append(content);
-        dialog.removeEventListener('close', onDialogClose);
-        if (dialog.open) dialog.close();
-        dialog.remove();
-        if (restoreFocus) expandButton.focus({ preventScroll: true });
+    function resetCursor(route: Column[]) {
+        cancelAnimationFrame(animationFrame);
+        cursorNM = route[0].nm;
+        selection = 0;
+        pinned = false;
+        selectedAirspace = '';
     }
 
-    function onDialogClose() { closeExpanded(); }
-    onDestroy(() => closeExpanded(false));
+    function measure(node: HTMLCanvasElement) {
+        const observer = new ResizeObserver(() => {
+            width = node.clientWidth;
+            height = node.clientHeight;
+        });
+        observer.observe(node);
+        return { destroy: () => observer.disconnect() };
+    }
 
-    function inspectChart(event: MouseEvent) {
+    async function toggleExpanded() {
+        if (expanded) {
+            preview = false;
+            dock.append(content);
+            dock.style.height = '';
+            fullHeight = false;
+        } else {
+            dock.style.height = `${dock.offsetHeight}px`;
+            document.body.append(content);
+            content.scrollTop = 0;
+        }
+        expanded = !expanded;
+        await tick();
+        expandButton.focus({ preventScroll: true });
+        if (expanded) locateProfile(null, content.getBoundingClientRect().top);
+        else expandButton.scrollIntoView({ block: 'nearest' });
+    }
+
+    async function showMap(point: Point | null) {
+        fullHeight = false;
+        await tick();
+        locateProfile(point, expanded ? content.getBoundingClientRect().top : window.innerHeight);
+    }
+
+    function closeOnEscape(event: KeyboardEvent) {
+        if (!expanded || event.key !== 'Escape') return;
+        event.stopPropagation();
+        event.preventDefault();
+        toggleExpanded();
+    }
+
+    onDestroy(() => {
+        request?.abort();
+        cancelAnimationFrame(animationFrame);
+        if (expanded) content.remove();
+        markProfile(null);
+    });
+
+    function inspectDistance(nm: number) {
+        cursorNM = Math.max(0, Math.min(nm, end.nm));
+        selection = stationAt(columns, cursorNM / end.nm);
+    }
+
+    function chartPoint(event: MouseEvent) {
         const rect = chart.getBoundingClientRect();
-        const { left, right, top, bottom } = plotBounds(rect.width, rect.height);
+        let { left, right, top, bottom } = plotBounds(rect.width, rect.height);
         const x = event.clientX - rect.left;
         const y = event.clientY - rect.top;
+        if (textures) {
+            const plane = camera.planes.find(p => y >= p.y && y <= p.y + camera.rise);
+            if (!plane) return;
+            left = plane.x;
+            right = left + camera.run;
+            top = plane.y;
+            bottom = top + camera.rise;
+        }
         if (x < left || x > right) return;
-        selection = stationAt(columns, (x - left) / (right - left));
-        if (y >= top && y <= bottom) probe = Math.round((bottom - y) / (bottom - top) * ceiling / 100) * 100;
+        return { nm: (x - left) * end.nm / (right - left),
+            altitude: y >= top && y <= bottom ? Math.round((bottom - y) / (bottom - top) * ceiling / 100) * 100 : undefined };
+    }
+
+    function followPointer(event: PointerEvent) {
+        if (pinned || event.pointerType === 'touch') return;
+        const point = chartPoint(event);
+        if (!point) return;
+        cancelAnimationFrame(animationFrame);
+        animationFrame = requestAnimationFrame(() => inspectDistance(point.nm));
+    }
+
+    function inspectChart(event: MouseEvent) {
+        const point = chartPoint(event);
+        if (!point) return;
+        cancelAnimationFrame(animationFrame);
+        inspectDistance(point.nm);
+        pinned = true;
+        if (point.altitude !== undefined) probe = point.altitude;
     }
 
     function selectAirspace(span: AirspaceSpan) {
         selectedAirspace = selectedAirspace === span.id ? '' : span.id;
-        if (selectedAirspace) selection = stationAt(columns, (span.entry + span.exit) / 2 / end.nm);
+        if (selectedAirspace) inspectDistance((span.entry + span.exit) / 2);
     }
 
     function etaAt(nm: number) {
@@ -118,16 +201,26 @@
     }
 </script>
 
+<svelte:window on:keydown|capture={closeOnEscape} />
 <div bind:this={dock} class="cross-section-dock">
-<section bind:this={content} class="result" class:expanded>
+<section bind:this={content} class="wf-profile" class:wf-wide={expanded} class:wf-full={fullHeight}>
     <header>
         <div class="chart-title">
-            <h3 id="windyflight-cross-section-heading">Weather cross-section</h3>
+            <h3 id="windyflight-cross-section-heading">{corridor ? '3D corridor preview' : 'Weather cross-section'}</h3>
             <span>{end.nm.toFixed(end.nm < 10 ? 1 : 0)} NM · {utcTime(columns[0].eta)}–{utcTime(end.eta)}</span>
         </div>
-        <button type="button" class="expand" bind:this={expandButton} on:click={toggleExpanded}>
-            {expanded ? 'Return to planner' : 'Expand chart'}
-        </button>
+        <div class="view-switch">
+            {#if expanded}
+                <button type="button" aria-pressed={preview} on:click={() => {
+                    preview = !preview;
+                    if (preview && probe == null) probe = Math.min(6500, ceiling);
+                }}>{preview ? '2D profile' : '3D corridor'}</button>
+                <button type="button" on:click={() => fullHeight = !fullHeight}>{fullHeight ? 'Split with map' : 'Full height'}</button>
+            {/if}
+            <button type="button" class="wf-resize" bind:this={expandButton} on:click|stopPropagation={toggleExpanded}>
+                {expanded ? 'Return to planner' : 'Expand chart'}
+            </button>
+        </div>
     </header>
     <slot name="directions" />
     <div class="chart-controls">
@@ -144,9 +237,13 @@
         </label>
         <div class="overlay-options">
             <label class="overlays"><input type="checkbox" bind:checked={showFreezing} /> Freezing level</label>
-            <label class="overlays"><input type="checkbox" bind:checked={showAirspace} /> FAA airspace</label>
+            {#if corridor}
+                <label class="overlays">Tilt <input type="range" min="10" max="50" bind:value={cameraAngle} /></label>
+            {:else}
+                <label class="overlays"><input type="checkbox" bind:checked={showAirspace} /> FAA airspace</label>
+            {/if}
         </div>
-        {#if showAirspace && airspace.spans.length}
+        {#if !corridor && showAirspace && airspace.spans.length}
             <label class="scale">Airspace types
                 <select bind:value={airspaceFilter}>
                     <option value="all">All shown types</option><option value="class">Class B, C and D</option>
@@ -155,25 +252,66 @@
             </label>
         {/if}
     </div>
+    {#if preview && !corridor}
+        {#if corridorError}
+            <p class="alert" role="alert">Showing the 2D route. {corridorError}
+                <button type="button" on:click={() => updateCorridor(true, columns, speed, limits)}>Retry</button></p>
+        {:else}
+            <p class="muted" role="status">Loading forecasts 10 NM either side of the route…</p>
+        {/if}
+    {:else if corridor}
+        <p class="muted">Straightened route · exaggerated spacing · centerline ETAs. Each side samples 10 NM across track.
+            Airspace and altitude screening apply only to the 2D route. Deviations require a new analysis.</p>
+    {/if}
+    <div class="position-bar">
+        <strong>{cursorNM.toFixed(1)} NM · {cursorTime}</strong>
+        <span>{position.lat.toFixed(4)}, {position.lon.toFixed(4)}</span>
+        <span>Terrain {ground === null ? 'unavailable' : `${ft(ground)} ft MSL`}</span>
+        <button type="button" on:click={() => showMap(position)}>Show on map</button>
+        <button type="button" on:click={() => showMap(null)}>Fit route</button>
+        {#if pinned}<button type="button" on:click={() => pinned = false}>Resume hover</button>{/if}
+    </div>
+    <div class="plot">
+        <button type="button" class="chart-target" tabindex="-1" on:click={inspectChart} on:pointermove={followPointer}
+            aria-label={`${weatherViews[view].name} cross-section. Use the distance and altitude fields for keyboard navigation.`}>
+            <canvas bind:this={chart} use:measure aria-hidden="true"></canvas>
+        </button>
+    </div>
+    <label class="distance-control">Route distance
+        <input type="range" min="0" max={end.nm} step="any" value={cursorNM}
+            aria-valuetext={`${cursorNM.toFixed(1)} NM`} on:input={event => inspectDistance(event.currentTarget.valueAsNumber)} />
+    </label>
     <div class="chart-probe" aria-label="Weather at selected altitude">
         <label>Inspect altitude (ft MSL)<input type="number" min="0" max="18000" step="100" placeholder="Click chart or enter altitude" bind:value={probe}
             on:change={() => { if (probe !== undefined && probe > ceiling && probe <= 18000) ceiling = probe <= 9000 ? 9000 : probe <= 15000 ? 15000 : 18000; }} /></label>
-        {#if reading}
+        {#if corridor && probe != null && probe >= 0 && probe <= 18000}
+            {#each corridor as track, index}
+                {@const sample = track[selection]}
+                {@const values = interpolateProfile(sample.profile, probe)}
+                <div class="probe-reading">
+                    <strong>{lanes[index]} · {sample.nm.toFixed(1)} NM</strong>
+                    {#if sample.terrain === null}
+                        <span class="alert">Terrain unavailable</span>
+                    {:else if (index === 1 && probeBelowTerrain) || probe <= sample.terrain}
+                        <span class="alert">At or below sampled terrain</span>
+                    {:else}
+                        <span>{values.cloud === null ? 'Cloud unavailable' : `${Math.round(values.cloud)}% cloud`} ·
+                            {values.temperature === null ? 'Temp unavailable' : `${values.temperature.toFixed(1)}°C`} ·
+                            {values.headwind === null ? 'Wind unavailable' : wind(values.headwind)}</span>
+                    {/if}
+                    {#if sample.flags.length}<span class="alert">{sample.flags.join(' · ')}</span>{/if}
+                </div>
+            {/each}
+        {:else if reading}
             <div class="probe-reading" aria-live="polite">
-                <strong>{station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
+                <strong>Nearest forecast · {station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
                 <span>{reading.cloud === null ? 'Cloud unavailable' : `${Math.round(reading.cloud)}% cloud`} ·
                     {reading.temperature === null ? 'Temperature unavailable' : `${reading.temperature.toFixed(1)}°C`} ·
                     {reading.headwind === null ? 'Wind unavailable' : wind(reading.headwind)}</span>
             </div>
         {:else if probeBelowTerrain}
-            <span class="alert">At or below sampled terrain at {station.nm.toFixed(1)} NM.</span>
+            <span class="alert">At or below sampled terrain at {cursorNM.toFixed(1)} NM.</span>
         {/if}
-    </div>
-    <div class="plot" bind:clientWidth={width}>
-        <button type="button" class="chart-target" tabindex="-1" on:click={inspectChart}
-            aria-label={`${weatherViews[view].name} cross-section. Use the route sample and altitude fields for keyboard navigation.`}>
-            <canvas bind:this={chart} bind:clientHeight={height} aria-hidden="true"></canvas>
-        </button>
     </div>
     <div class="cross-section-key" aria-label="Cross-section legend">
         {#each weatherViews[view].legend as label, index}
@@ -181,16 +319,19 @@
         {/each}
         <span><i style:background={terrainColor}></i>Sampled terrain</span>
         <span><i class="missing" style:background-color={missingColor}></i>No model coverage</span>
-        <span><i style:background={flagColor}></i>Surface or daylight flag</span>
+        {#if !corridor}<span><i style:background={flagColor}></i>Surface or daylight flag</span>{/if}
         {#if showFreezing}<span><i style:background={freezingColor}></i>Freezing level (0°C)</span>{/if}
-        {#each visibleKinds as kind}
+        {#each corridor ? [] : visibleKinds as kind}
             <span><i class="airspace-swatch" style:--airspace-color={airspaceKinds[kind].color}></i>{airspaceKinds[kind].label}</span>
         {/each}
-        {#if comparison !== null}<span class="comparison">Dashed line · {ft(comparison)} ft MSL</span>{/if}
+        {#if !corridor && comparison !== null}<span class="comparison">Dashed line · {ft(comparison)} ft MSL</span>{/if}
     </div>
-    <p class="muted">Forecast slices use each point’s ETA. Weather between model levels is interpolated. Terrain is sampled along the route.
+    <p class="muted">Hover to follow the route. Click to pin a location and altitude. Weather between model levels is interpolated.
+        {#if terrain.length > columns.length}
+            {terrain.length} terrain samples from <a href="https://open-meteo.com/en/docs/elevation-api" target="_blank" rel="noreferrer">Open-Meteo / Copernicus DEM</a>.
+        {:else}Terrain uses forecast locations only.{/if}
         {#if showFreezing}Dashed freezing segments use pressure-level estimates where the forecast freezing height is unavailable.{/if}</p>
-    {#if showAirspace}
+    {#if showAirspace && !corridor}
         <details class="airspace-details" open={visibleAirspaces.length > 0}>
             <summary>Published U.S. airspace crossings ({visibleAirspaces.length})</summary>
             <p class="muted">AGL limits use sampled terrain. Flight levels are plotted at nominal pressure altitude with dashed boundaries. FAA exclusions are listed for review and are not subtracted from charted volumes.</p>
@@ -216,18 +357,15 @@
         </details>
     {/if}
     <ol class="fixes" aria-label="Waypoint passage times">
-        {#each waypoints as { column, index }, label}
-            <li><button type="button" aria-pressed={selection === index} on:click={() => selection = index}>
+        {#each waypoints as { column }, label}
+            <li><button type="button" aria-pressed={cursorNM === column.nm} on:click={() => inspectDistance(column.nm)}>
                 <span class="fix-number">{label + 1}</span><strong>{column.waypoint}</strong><span>{utcTime(column.eta)}</span>
             </button></li>
         {/each}
     </ol>
 
     <div class="inspection">
-        <label>Inspect route sample
-            <input type="range" min="0" max={columns.length - 1} step="1" bind:value={selection} />
-        </label>
-        <strong>{station.waypoint ? `${station.waypoint} · ` : ''}{station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
+        <strong>Nearest forecast · {station.waypoint ? `${station.waypoint} · ` : ''}{station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
         <p>Sampled elevation {station.terrain === null ? 'unavailable' : `${ft(station.terrain)} ft MSL`} ·
             visibility {station.visibility === null ? 'unavailable' : `${station.visibility.toFixed(1)} SM`} ·
             low cloud cover {station.lowCloud === null ? 'unavailable' : `${Math.round(station.lowCloud)}%`}</p>
@@ -261,6 +399,7 @@
         <ul class="ranked">
             {#each ranked.slice(0, 3) as option}
                 <li><button type="button" aria-pressed={comparison === option.altitude} on:click={() => {
+                    preview = false;
                     selectedAltitude = comparison === option.altitude ? null : option.altitude;
                     if (option.altitude > ceiling) ceiling = 15000;
                 }}>{ft(option.altitude)} ft MSL</button> · {Math.round(option.worstCloud)}% peak modeled cloud · {wind(option.headwind)}</li>
@@ -289,13 +428,26 @@
 
 <style>
     .cross-section-dock { min-width: 0; }
-    :global(dialog.windyflight-expanded-chart[open]) { position: fixed; inset: 0; z-index: 2147483647; margin: auto; box-sizing: border-box; width: min(96vw, 1480px); height: 94dvh; max-width: none; max-height: none; border: 1px solid #577585; border-radius: 12px; padding: clamp(.7rem, 2vw, 1.5rem); overflow: auto; overscroll-behavior: contain; background: #172733; color: #edf7f7; color-scheme: dark; }
-    :global(dialog.windyflight-expanded-chart::backdrop) { background: #07121ccd; }
-    .result { display: grid; gap: .7rem; min-width: 0; }
+    .wf-profile { display: grid; gap: .7rem; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+    .wf-profile.wf-wide {
+        position: fixed; inset: auto 1vw 1vh; z-index: 2147483647; box-sizing: border-box;
+        width: 98vw; height: 62vh; max-width: none; max-height: none; margin: 0;
+        border: 1px solid #577585; border-radius: 12px; padding: 0 1rem 1rem;
+        overflow: auto; overscroll-behavior: contain; background: #172733; color: #edf7f7;
+        box-shadow: 0 -4px 22px #07131e55; color-scheme: dark; pointer-events: auto;
+        font: 14px/1.4 system-ui, sans-serif; gap: .45rem;
+        grid-auto-rows: max-content; align-content: start;
+    }
+    .wf-profile.wf-full { height: 98vh; }
     header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
-    .expanded header { position: sticky; top: 0; z-index: 1; background: #172733; padding-block: .3rem; }
+    .wf-wide header { position: sticky; top: 0; z-index: 1; background: #172733; padding-block: .45rem; }
     .chart-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .65rem; }
-    .expand { font-weight: 650; }
+    .wf-resize { font-weight: 650; background: #9edee3; color: #142a33; }
+    .position-bar, .distance-control { display: flex; align-items: center; gap: .4rem .85rem; font-variant-numeric: tabular-nums; font-size: .88em; }
+    .position-bar { flex-wrap: wrap; }
+    .position-bar strong { color: #ffce56; }
+    .distance-control input { flex: 1; }
+    .muted a { color: #a8e5ec; text-decoration: underline; }
     h3, p { margin: 0; }
     .muted, header span, small { color: #bacbd7; font-size: .88em; }
     .chart-controls { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: .5rem; }
@@ -307,13 +459,24 @@
     .scale, .overlays { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .81rem; }
     .overlay-options { display: flex; flex-wrap: wrap; gap: .4rem .75rem; }
     .overlays input { width: auto; }
+    .overlays input[type=range] { width: 6rem; }
     .chart-probe { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem 1rem; padding: .55rem; background: #1e3543; border-radius: 5px; font-size: .84rem; }
     .chart-probe label, .probe-reading { display: grid; gap: .15rem; }
     .chart-probe input { width: min(100%, 12rem); box-sizing: border-box; }
     .plot { min-width: 0; overflow: hidden; border: 1px solid #577585; border-radius: 7px; }
     .chart-target { display: block; width: 100%; padding: 0; border: 0; background: #112332; cursor: crosshair; }
     canvas { display: block; width: 100%; height: clamp(260px, 42vh, 390px); }
-    .expanded canvas { height: clamp(255px, 60dvh, 760px); }
+    .wf-wide canvas { height: max(255px, calc(62vh - 240px)); }
+    .wf-full canvas { height: max(300px, calc(98vh - 280px)); }
+    .wf-wide .view-switch, .wf-wide .chart-controls { align-items: center; }
+    @media (min-width: 1000px) {
+        .wf-wide { grid-template-columns: minmax(0, 1fr) auto; }
+        .wf-wide > * { grid-column: 1 / -1; }
+        .wf-wide .chart-controls { grid-column: 1; grid-row: 2; justify-content: start; gap: .8rem; }
+        .wf-wide > :global(.trip-picker) { grid-column: 2; grid-row: 2; flex-wrap: nowrap; }
+        .wf-wide > :global(.trip-picker button) { min-width: 0; }
+        .wf-wide > :global(.trip-picker small) { display: none; }
+    }
     .missing { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #5a7385 3px 4px); }
     .cross-section-key { display: flex; flex-wrap: wrap; gap: .35rem .7rem; padding: .55rem .6rem; background: #112332; color: #e1edf6; border: 1px solid #577585; border-radius: 5px; font-size: .78rem; }
     .cross-section-key span { display: inline-flex; align-items: center; gap: .3rem; }

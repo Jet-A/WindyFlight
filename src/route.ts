@@ -11,6 +11,12 @@ export interface Station extends Point {
     nm: number;
     course: number;
     waypoint?: string;
+    terrainAhead?: TerrainSample[];
+}
+
+export interface TerrainSample {
+    nm: number;
+    terrain: number | null;
 }
 
 export interface Leg {
@@ -49,6 +55,19 @@ function advance(point: Point, heading: number, angle: number): Point {
     const delta = Math.atan2(Math.sin(direction) * Math.sin(angle) * Math.cos(lat),
         Math.cos(angle) - Math.sin(lat) * Math.sin(nextLat));
     return { lat: nextLat / radians, lon: ((point.lon + delta / radians + 540) % 360) - 180 };
+}
+
+export function routePosition(stations: Station[], nm: number): Point {
+    const end = stations.findIndex(station => station.nm >= nm);
+    if (end < 0) return stations[stations.length - 1];
+    if (end === 0 || stations[end].nm === nm) return stations[end];
+    const start = stations[end - 1];
+    return advance(start, start.course, (nm - start.nm) / 3440.065);
+}
+
+export function offsetStation(station: Station, offsetNM: number): Station {
+    const position = advance(station, station.course + 90, offsetNM / 3440.065);
+    return { ...position, nm: station.nm, course: station.course };
 }
 
 export function sampleRoute(waypoints: Waypoint[]) {

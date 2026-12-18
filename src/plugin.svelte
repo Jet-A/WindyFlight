@@ -7,6 +7,7 @@
     import { fetchAirspaces, reverseAirspaces, type AirspaceReport } from './airspace';
     import { duration, rankPairs, scheduleTimes, screenDepartures, type Pair, type ScanLeg, type Timing } from './departureScan';
     import config from './pluginConfig';
+    import { loadTerrain } from './terrain';
     import { maxWaypoints, parseGpx, sampleRoute, validPoint, type Point, type Waypoint } from './route';
     import { buildColumns, fetchForecasts, rankedAltitudes, type Column, type Limits } from './weather';
 
@@ -38,6 +39,7 @@
     const utcLabel = (time: number) => new Date(time).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
     let waypoints: Waypoint[] = [];
     let mapLayer: L.LayerGroup | undefined;
+    let cursor: L.CircleMarker | undefined;
     let adding = false;
     let coordinate = '';
     let routeError = '';
@@ -56,7 +58,6 @@
     let pendingKind: 'analysis' | 'scan';
     let plan: { key: string; altitudes: number[]; trips: Result[] } | undefined;
     let activeTrip = 0;
-    let selection = 0;
     let scanStartUtc = outboundUtc;
     let scanDeadlineUtc = utcInput(Date.parse(`${outboundUtc}Z`) + 24 * hour);
     let stayMinutes = 90;
@@ -70,6 +71,49 @@
     $: key = JSON.stringify([routeKey, outboundUtc, returnUtc]);
     $: scanKey = JSON.stringify([routeKey, scanStartUtc, scanDeadlineUtc, stayMinutes, scanStep]);
     $: drawRoute(mapLayer, waypoints);
+
+    function markProfile(point: Point | null) {
+        if (!point) {
+            cursor?.remove();
+            cursor = undefined;
+            return;
+        }
+        const { lat, lon } = point;
+        const lng = lon + 360 * Math.round((map.getCenter().lng - lon) / 360);
+        if (cursor) {
+            cursor.setLatLng({ lat, lng });
+        } else {
+            cursor = new L.CircleMarker({ lat, lng }, { radius: 10, weight: 3, color: '#112332',
+                fillColor: '#ffce56', fillOpacity: 1, interactive: false }).addTo(map);
+        }
+    }
+
+    function locateProfile(point: Point | null, panelTop: number) {
+        const container = map.getContainer().getBoundingClientRect();
+        const center = map.getCenter().lng;
+        const sidebar = resultsPanel.getBoundingClientRect();
+        const availableWidth = sidebar.left > container.left + 150 ? sidebar.left - container.left : container.width;
+        const availableHeight = Math.min(panelTop - container.top, container.height);
+        if (!point && plan) {
+            const coordinates = routeCoordinates(plan.trips[activeTrip].route.stations, center);
+            const latitudes = coordinates.map(([lat]) => lat);
+            const longitudes = coordinates.map(([, lng]) => lng);
+            map.fitBounds([
+                [Math.min(...latitudes), Math.min(...longitudes)],
+                [Math.max(...latitudes), Math.max(...longitudes)],
+            ], {
+                paddingTopLeft: [40, 45], paddingBottomRight: [
+                    Math.max(0, container.width - availableWidth) + 40,
+                    Math.max(0, container.height - availableHeight) + 35,
+                ], maxZoom: 13, animate: false,
+            });
+            return;
+        }
+        if (!point) return;
+        const lng = point.lon + 360 * Math.round((center - point.lon) / 360);
+        const target = map.latLngToContainerPoint({ lat: point.lat, lng });
+        map.panBy([target.x - availableWidth / 2, target.y - availableHeight / 2], { animate: false });
+    }
 
     function addPoint(point: Point) {
         if (!validPoint(point)) {
@@ -118,20 +162,26 @@
         }
     }
 
+    function routeCoordinates(points: Point[], reference: number) {
+        const coordinates: L.LatLngTuple[] = [];
+        for (const { lat, lon } of points) {
+            const last = coordinates.at(-1)?.[1] ?? reference;
+            coordinates.push([lat, lon + 360 * Math.round((last - lon) / 360)]);
+        }
+        return coordinates;
+    }
+
     function drawRoute(layer: L.LayerGroup | undefined, points: Waypoint[]) {
         if (!layer) return;
-        const coordinates: L.LatLngTuple[] = [];
-        const append = ({ lat, lon }: Point) => {
-            const last = coordinates.at(-1)?.[1] ?? lon;
-            coordinates.push([lat, lon + 360 * Math.round((last - lon) / 360)]);
-        };
         layer.clearLayers();
         if (points.length > 1) {
+            let path: Point[] = points;
             try {
-                sampleRoute(points).stations.forEach(append);
+                path = sampleRoute(points).stations;
             } catch {
-                points.forEach(append);
+                // Keep an editable line while the route is incomplete.
             }
+            const coordinates = routeCoordinates(path, map.getCenter().lng);
             new L.Polyline(coordinates, { color: '#9edee3', weight: 4, interactive: false }).addTo(layer);
         }
         points.forEach(({ lat, lon }) => {
@@ -219,14 +269,16 @@
             const planKey = key;
             pending = request;
             pendingKind = 'analysis';
+            adding = false;
             pendingMessage = 'Loading weather and FAA airspace along the route…';
             plan = undefined;
             activeTrip = 0;
-            selection = 0;
             const airspaces = loadAirspaces(outbound.route, request.signal);
+            const terrain = loadTerrain(settings.outbound.stations, settings.inbound?.stations, request.signal);
             const weather = Promise.all(trips.map(async flight => {
                 const { route, departure, arrival, speed } = flight;
                 const forecasts = await fetchForecasts(route.stations, departure, arrival, request.signal);
+                await terrain;
                 return { ...flight, columns: buildColumns(route.stations, forecasts, departure, speed, altitudes, limits) };
             }));
             const [flights, airspace] = await Promise.all([weather, airspaces]);
@@ -274,7 +326,10 @@
             pendingMessage = 'Loading hourly weather for the full scan window…';
             scan = undefined;
             const airspaces = loadAirspaces(settings.outbound, request.signal);
-            const forecasts = await fetchForecasts(stations, start, deadline, request.signal);
+            const [forecasts] = await Promise.all([
+                fetchForecasts(stations, start, deadline, request.signal),
+                loadTerrain(settings.outbound.stations, settings.inbound?.stations, request.signal),
+            ]);
             pendingMessage = 'Screening departures and pairing return times…';
             let offset = 0;
             const legs = routes.map((route, index): ScannedLeg => {
@@ -303,10 +358,10 @@
         const result = scan;
         if (!result || result.key !== scanKey || pending) return;
         const times = pair.inbound ? [pair.outbound, pair.inbound] : [pair.outbound];
+        adding = false;
         outboundUtc = utcInput(pair.outbound.departure);
         if (pair.inbound) returnUtc = utcInput(pair.inbound.departure);
         activeTrip = 0;
-        selection = 0;
         const trips = result.legs.map((leg, index) => ({ ...times[index], label: index ? 'Return' : 'Outbound',
             route: leg.route, speed: leg.speed, columns: buildColumns(leg.stations, leg.forecasts, times[index].departure,
                 leg.speed, result.altitudes, result.limits),
@@ -322,7 +377,7 @@
 <section class="plugin__content planner">
     <header class="masthead">
         <button type="button" class="back" aria-label="Back to Windy menu" on:click={() => bcast.emit('rqstOpen', 'menu')}>←</button>
-        <div><h2>{title}</h2><p>VFR route weather</p></div>
+        <div><h2>{title}</h2><p>VFR route weather · v{config.version}</p></div>
     </header>
 
     <form on:submit|preventDefault={analyze}>
@@ -427,11 +482,13 @@
     {#if plan && plan.key === key}
         <div class="results" bind:this={resultsPanel}>
             <CrossSection columns={plan.trips[activeTrip].columns} legs={plan.trips[activeTrip].route.legs}
-                altitudes={plan.altitudes} airspace={plan.trips[activeTrip].airspace} bind:selection>
+                speed={plan.trips[activeTrip].speed} limits={{ terrainBuffer, visibility }}
+                altitudes={plan.altitudes} airspace={plan.trips[activeTrip].airspace}
+                {markProfile} {locateProfile}>
                 <div slot="directions" class="trip-picker" aria-label="Forecast direction">
                     {#each plan.trips as result, index}
                         {@const options = rankedAltitudes(result.columns, plan.altitudes).length}
-                        <button type="button" aria-pressed={activeTrip === index} on:click={() => { activeTrip = index; selection = 0; }}>
+                        <button type="button" aria-pressed={activeTrip === index} on:click={() => activeTrip = index}>
                             <strong>{result.label}</strong><small>{utcLabel(result.departure)} → {utcLabel(result.arrival)}</small>
                             <small>{options ? `${options} ${options === 1 ? 'altitude' : 'altitudes'} to evaluate` : 'No altitude passed screening'}</small>
                         </button>
