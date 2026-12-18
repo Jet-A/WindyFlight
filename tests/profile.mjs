@@ -161,10 +161,12 @@ try {
     assert.ok(
         await page.evaluate(
             () =>
-                window.forecasts.some(lat => lat > 39.05) &&
-                window.forecasts.some(lat => lat < 36.95),
+                window.forecasts.some(lat => lat > 40) &&
+                window.forecasts.some(lat => lat < 36),
         ),
     );
+    await page.getByLabel('Each side').selectOption({ label: '25 NM' });
+    await page.getByText(/25 NM left/).waitFor();
     const three = await chart.boundingBox();
     await page.mouse.click(three.x + three.width * 0.5, three.y + three.height * 0.49);
     await page.waitForFunction(() => window.marker.lng > -120.6 && window.marker.lng < -119.8);

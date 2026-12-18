@@ -2,19 +2,21 @@ import { offsetStation } from './route';
 import { buildColumns, fetchForecasts, type Column, type Limits } from './weather';
 import { paintProfile, plotBounds, type WeatherView } from './crossSection';
 
-export const lanes = ['10 NM left', 'Route', '10 NM right'];
+const lanes = (offset: number) => [`${offset} NM left`, 'Route', `${offset} NM right`];
 export type Corridor = [Column[], Column[], Column[]];
-const cache = new WeakMap<Column[], Corridor>();
+const cache = new WeakMap<Column[], Map<number, Corridor>>();
 
-export async function loadCorridor(center: Column[], speed: number, limits: Limits, signal: AbortSignal): Promise<Corridor> {
-    const previous = cache.get(center);
+export async function loadCorridor(center: Column[], speed: number, limits: Limits, distance: number, signal: AbortSignal): Promise<Corridor> {
+    const previous = cache.get(center)?.get(distance);
     if (previous) return previous;
-    const points = [-10, 10].flatMap(offset => center.map(column => offsetStation(column, offset)));
+    const points = [-distance, distance].flatMap(offset => center.map(column => offsetStation(column, offset)));
     const start = center[0].eta;
     const forecasts = await fetchForecasts(points, start, center[center.length - 1].eta, signal);
     const sides = buildColumns(points, forecasts, start, speed, [], limits);
     const result: Corridor = [sides.slice(0, center.length), center, sides.slice(center.length)];
-    cache.set(center, result);
+    const entries = cache.get(center) ?? new Map<number, Corridor>();
+    entries.set(distance, result);
+    cache.set(center, entries);
     return result;
 }
 
@@ -33,14 +35,14 @@ export function weatherPlanes(data: Corridor, width: number, height: number, vie
 
 // Oblique projection of three vertical slices in along-track, cross-track and altitude coordinates.
 // The route is straightened and the lateral and vertical axes exaggerated to separate the slices.
-export function projection(width: number, height: number, angle: number) {
+export function projection(width: number, height: number, angle: number, distance: number) {
     const radians = angle * Math.PI / 180;
     const scale = (height - 52) / (3 * Math.cos(radians) + 2 * Math.sin(radians));
     const shift = Math.min(width * 0.14, scale * Math.cos(radians));
     const gap = scale * Math.sin(radians);
     const rise = scale * Math.cos(radians);
     const run = Math.max(50, width - 106 - 2 * shift);
-    const planes = lanes.map((name, i) => ({
+    const planes = lanes(distance).map((name, i) => ({
         name, x: 90 + (2 - i) * shift, y: 12 + i * (rise + gap),
     }));
     return { planes, run, rise };

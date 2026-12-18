@@ -4,7 +4,7 @@
     import { elevationAt, terrainProfile } from './terrain';
     import { airspaceKinds, type AirspaceKind, type AirspaceReport, type AirspaceSpan } from './airspace';
     import { interpolateProfile, rankedAltitudes, type Column, type Limits } from './weather';
-    import { lanes, loadCorridor, paintCorridor, projection, weatherPlanes, type Corridor } from './corridor';
+    import { loadCorridor, paintCorridor, projection, weatherPlanes, type Corridor } from './corridor';
     import { flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
         weatherViews, type WeatherView } from './crossSection';
 
@@ -35,6 +35,7 @@
     let fullHeight = false;
     let preview = false;
     let cameraAngle = 24;
+    let distance = 100;
     let corridor: Corridor | undefined;
     let corridorError = '';
     let request: AbortController | undefined;
@@ -71,8 +72,8 @@
     $: probeBelowTerrain = probe !== undefined && ground !== null && probe <= ground;
     $: reading = probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= 18000 && !probeBelowTerrain
         ? interpolateProfile(station.profile, probe) : null;
-    $: updateCorridor(preview, columns, speed, limits);
-    $: camera = projection(width, height, cameraAngle);
+    $: updateCorridor(preview, columns, speed, limits, distance);
+    $: camera = projection(width, height, cameraAngle, distance);
     $: textures = corridor && width && height ? weatherPlanes(corridor, width, height, view, ceiling, showFreezing) : null;
     $: if (chart && width && height) {
         if (textures) paintCorridor(chart, width, height, textures, camera, end.nm, cursorNM, ceiling, probe);
@@ -80,7 +81,7 @@
             visibleAirspaces, selectedAirspace);
     }
 
-    async function updateCorridor(enabled: boolean, route: Column[], groundSpeed: number, thresholds: Limits) {
+    async function updateCorridor(enabled: boolean, route: Column[], groundSpeed: number, thresholds: Limits, offset: number) {
         request?.abort();
         corridor = undefined;
         corridorError = '';
@@ -88,7 +89,7 @@
         const controller = new AbortController();
         request = controller;
         try {
-            const data = await loadCorridor(route, groundSpeed, thresholds,
+            const data = await loadCorridor(route, groundSpeed, thresholds, offset,
                 AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]));
             if (!controller.signal.aborted) corridor = data;
         } catch (error) {
@@ -237,6 +238,13 @@
         </label>
         <div class="overlay-options">
             <label class="overlays"><input type="checkbox" bind:checked={showFreezing} /> Freezing level</label>
+            {#if preview}
+                <label class="scale">Each side
+                    <select bind:value={distance}>
+                        {#each [10, 25, 50, 100] as nm}<option value={nm}>{nm} NM</option>{/each}
+                    </select>
+                </label>
+            {/if}
             {#if corridor}
                 <label class="overlays">Tilt <input type="range" min="10" max="50" bind:value={cameraAngle} /></label>
             {:else}
@@ -255,12 +263,12 @@
     {#if preview && !corridor}
         {#if corridorError}
             <p class="alert" role="alert">Showing the 2D route. {corridorError}
-                <button type="button" on:click={() => updateCorridor(true, columns, speed, limits)}>Retry</button></p>
+                <button type="button" on:click={() => updateCorridor(true, columns, speed, limits, distance)}>Retry</button></p>
         {:else}
-            <p class="muted" role="status">Loading forecasts 10 NM either side of the route…</p>
+            <p class="muted" role="status">Loading forecasts {distance} NM either side of the route…</p>
         {/if}
     {:else if corridor}
-        <p class="muted">Straightened route · exaggerated spacing · centerline ETAs. Each side samples 10 NM across track.
+        <p class="muted">Straightened route · exaggerated spacing · centerline ETAs. Each side samples {distance} NM across track.
             Airspace and altitude screening apply only to the 2D route. Deviations require a new analysis.</p>
     {/if}
     <div class="position-bar">
@@ -289,7 +297,7 @@
                 {@const sample = track[selection]}
                 {@const values = interpolateProfile(sample.profile, probe)}
                 <div class="probe-reading">
-                    <strong>{lanes[index]} · {sample.nm.toFixed(1)} NM</strong>
+                    <strong>{camera.planes[index].name} · {sample.nm.toFixed(1)} NM</strong>
                     {#if sample.terrain === null}
                         <span class="alert">Terrain unavailable</span>
                     {:else if (index === 1 && probeBelowTerrain) || probe <= sample.terrain}
