@@ -3,6 +3,7 @@
     import bcast from '@windy/broadcast';
     import { map } from '@windy/map';
     import CrossSection from './CrossSection.svelte';
+    import { fetchAirspaces, reverseAirspaces, type AirspaceReport } from './airspace';
     import config from './pluginConfig';
     import { maxWaypoints, parseGpx, sampleRoute, validPoint, type Point, type Waypoint } from './route';
     import { buildColumns, fetchForecasts, rankedAltitudes, type Column } from './weather';
@@ -15,7 +16,7 @@
         arrival: number;
         speed: number;
     }
-    interface Result extends Trip { columns: Column[] }
+    interface Result extends Trip { columns: Column[]; airspace: AirspaceReport }
 
     const { title } = config;
     const hour = 3_600_000;
@@ -180,10 +181,17 @@
             plan = undefined;
             activeTrip = 0;
             selection = 0;
-            const results = await Promise.all(trips.map(async flight => {
+            const airspaces = fetchAirspaces(outbound.route.stations, request.signal).catch((): AirspaceReport => ({
+                spans: [], unavailable: ['Class B/C/D', 'Special-use airspace'],
+            }));
+            const weather = Promise.all(trips.map(async flight => {
                 const { route, departure, arrival, speed } = flight;
                 const forecasts = await fetchForecasts(route.stations, departure, arrival, request.signal);
                 return { ...flight, columns: buildColumns(route.stations, forecasts, departure, speed, altitudes, limits) };
+            }));
+            const [flights, airspace] = await Promise.all([weather, airspaces]);
+            const results = flights.map((flight, index) => ({ ...flight,
+                airspace: index ? reverseAirspaces(airspace, flight.route.nm) : airspace,
             }));
             if (!request.signal.aborted) plan = { key: planKey, trips: results, altitudes };
         } catch (error) {
@@ -267,14 +275,14 @@
             <button type="submit" class="primary" disabled={Boolean(pending) || waypoints.length < 2}>Analyze route weather</button>
             {#if pending}<button type="button" on:click={() => pending?.abort()}>Cancel</button>{/if}
         </div>
-        {#if pending}<p role="status" class="muted">Loading forecasts along the route…</p>{/if}
+        {#if pending}<p role="status" class="muted">Loading weather and FAA airspace along the route…</p>{/if}
         {#if planError}<p role="alert" class="alert">{planError}</p>{/if}
     </form>
 
     {#if plan && plan.key === key}
         <div class="results">
             <CrossSection columns={plan.trips[activeTrip].columns} legs={plan.trips[activeTrip].route.legs}
-                altitudes={plan.altitudes} bind:selection>
+                altitudes={plan.altitudes} airspace={plan.trips[activeTrip].airspace} bind:selection>
                 <div slot="directions" class="trip-picker" aria-label="Forecast direction">
                     {#each plan.trips as result, index}
                         {@const options = rankedAltitudes(result.columns, plan.altitudes).length}

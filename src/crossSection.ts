@@ -1,4 +1,5 @@
-import { freezingAltitude, interpolateProfile, type Column } from './weather';
+import { airspaceKinds, displayLimit, type AirspaceSpan } from './airspace';
+import { interpolateProfile, type Column } from './weather';
 
 export const weatherViews = {
     cloud: { name: 'Clouds', legend: ['0–14%', '15–34%', '35–69%', '70–100%'], colors: ['#173754', '#537591', '#9db6c8', '#edf5fa'] },
@@ -33,7 +34,8 @@ function bucket(value: number, view: WeatherView) {
 }
 
 export function paintProfile(canvas: HTMLCanvasElement, width: number, height: number, columns: Column[], view: WeatherView,
-    selection: number, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined) {
+    selection: number, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined,
+    airspaces: AirspaceSpan[] = [], selectedAirspace = '') {
     if (width < 100 || height < 100 || !columns.length) return;
     const pixelRatio = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * pixelRatio);
@@ -103,6 +105,10 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         line(ctx, before, previousY, after, currentY, '#d4a976');
     });
 
+    for (const span of airspaces) {
+        if (!span.exclusion) paintAirspace(ctx, span, columns, x, y, ceiling, span.id === selectedAirspace);
+    }
+
     const altitudeTick = ceiling <= 8000 ? 2000 : 3000;
     for (let altitude = 0; altitude <= ceiling; altitude += altitudeTick) {
         line(ctx, left, y(altitude), right, y(altitude), '#b0cada42');
@@ -114,7 +120,8 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     ctx.setLineDash([]);
     if (showFreezing) {
         ctx.lineWidth = 2;
-        const crossings = columns.map(column => freezingAltitude(column.profile));
+        const crossings = columns.map(column => column.freezingLevel !== null
+            && (column.terrain === null || column.freezingLevel >= column.terrain) ? column.freezingLevel : null);
         columns.forEach((column, index) => {
             const altitude = crossings[index];
             if (altitude === null || altitude < 0 || altitude > ceiling) return;
@@ -123,9 +130,11 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
             ctx.fillRect(at - 1.5, y(altitude) - 1.5, 3, 3);
             const previous = crossings[index - 1];
             if (index && previous !== null && previous >= 0 && previous <= ceiling) {
+                ctx.setLineDash(column.freezingEstimated || columns[index - 1].freezingEstimated ? [3, 3] : []);
                 line(ctx, x(columns[index - 1].nm), y(previous), at, y(altitude), freezingColor);
             }
         });
+        ctx.setLineDash([]);
         ctx.lineWidth = 1;
     }
     const cursor = x((columns[selection] ?? columns[0]).nm);
@@ -179,6 +188,68 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         ctx.fillText(String(index + 1), at, labelY);
         laneEnds[lane] = at;
     });
+}
+
+function paintAirspace(ctx: CanvasRenderingContext2D, span: AirspaceSpan, columns: Column[],
+    x: (distance: number) => number, y: (altitude: number) => number, ceiling: number, selected: boolean) {
+    const color = airspaceKinds[span.kind].color;
+    const stops = [span.entry, ...columns.filter(column => column.nm > span.entry && column.nm < span.exit)
+        .map(column => column.nm), span.exit];
+    const shape = [...new Set(stops)].map(nm => {
+        const found = columns.findIndex(column => column.nm >= nm);
+        const next = found === -1 ? columns.length - 1 : found;
+        const to = columns[next];
+        const from = columns[Math.max(0, next - 1)];
+        const terrain = to.nm <= nm || from === to ? to.terrain
+            : from.terrain === null || to.terrain === null ? null
+                : from.terrain + (to.terrain - from.terrain) * (nm - from.nm) / (to.nm - from.nm);
+        const lower = displayLimit(span.floor, terrain);
+        const upper = displayLimit(span.ceiling, terrain);
+        if (lower === null || upper === null) return null;
+        return { distance: nm, bottom: Math.max(lower, terrain ?? 0), top: upper };
+    });
+    ctx.save();
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color + (selected ? '4a' : '20');
+    if (span.floor.reference === 'flight' || span.ceiling.reference === 'flight') ctx.setLineDash([4, 3]);
+    let start = 0;
+    while (start < shape.length) {
+        const nextGap = shape.findIndex((point, index) => index >= start && point === null);
+        const end = nextGap < 0 ? shape.length : nextGap;
+        const points = shape.slice(start, end).filter(point => point !== null);
+        start = end + 1;
+        if (points.length < 2 || points.every(point => point.bottom >= ceiling || point.top <= point.bottom)) continue;
+        ctx.beginPath();
+        ctx.moveTo(x(points[0].distance), y(points[0].bottom));
+        points.forEach(point => ctx.lineTo(x(point.distance), y(point.bottom)));
+        for (let index = points.length - 1; index >= 0; index--) {
+            const point = points[index];
+            ctx.lineTo(x(point.distance), y(Math.max(point.top, point.bottom)));
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        const first = points[0];
+        const last = points[points.length - 1];
+        const middle = points[Math.floor(points.length / 2)];
+        if (x(last.distance) - x(first.distance) > 34 && y(middle.bottom) - y(middle.top) > 24) {
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.font = 'bold 11px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#112332';
+            ctx.fillStyle = color;
+            const label = ['B', 'C', 'D'].includes(span.kind) ? `Class ${span.kind}` : span.kind;
+            const labelX = (x(first.distance) + x(last.distance)) / 2;
+            const labelY = (y(middle.bottom) + y(middle.top)) / 2 + 4;
+            ctx.strokeText(label, labelX, labelY);
+            ctx.fillText(label, labelX, labelY);
+            ctx.restore();
+        }
+    }
+    ctx.restore();
 }
 
 function line(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, color: string) {

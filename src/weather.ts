@@ -2,7 +2,7 @@ import type { Station } from './route';
 
 const levels = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500];
 const profileFields = ['geopotential_height', 'cloud_cover', 'temperature', 'wind_speed', 'wind_direction'];
-const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 'cloud_cover_low'];
+const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 'cloud_cover_low', 'freezing_level_height'];
 const fields = [...surfaceFields, ...levels.flatMap(level => profileFields.map(field => `${field}_${level}hPa`))];
 const hour = 3_600_000;
 const feetPerMeter = 3.28084;
@@ -39,6 +39,8 @@ export interface Column extends Station {
     lowCloud: number | null;
     flags: string[];
     profile: Layer[];
+    freezingLevel: number | null;
+    freezingEstimated: boolean;
     cells: Cell[];
 }
 
@@ -172,6 +174,9 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
         }
         if (weather.includes(45) || weather.includes(48)) flags.push('Fog signal');
         const layers = terrain === null ? [] : times.map(time => layersAt(forecast, time, terrain, station.course));
+        const profile = layers[nearest] ?? [];
+        const modeledFreezing = value(forecast, 'freezing_level_height', times[nearest]);
+        const freezingLevel = modeledFreezing === null ? freezingAltitude(profile) : modeledFreezing * feetPerMeter;
         const cells = altitudes.map(altitude => {
             if (terrain !== null && altitude <= terrain) {
                 return { cloud: null, temperature: null, headwind: null, issue: 'At or below sampled terrain' };
@@ -184,7 +189,8 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
             if (!issue && terrain !== null && altitude - terrain < limits.terrainBuffer) issue = 'Below sampled terrain buffer';
             return { ...display, issue };
         });
-        return { ...station, eta, terrain, visibility, lowCloud, flags, profile: layers[nearest] ?? [], cells };
+        return { ...station, eta, terrain, visibility, lowCloud, flags, profile, freezingLevel,
+            freezingEstimated: modeledFreezing === null && freezingLevel !== null, cells };
     });
 }
 

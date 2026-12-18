@@ -1,12 +1,14 @@
 <script lang="ts">
     import type { Leg } from './route';
-    import { freezingAltitude, interpolateProfile, rankedAltitudes, type Column } from './weather';
+    import { airspaceKinds, type AirspaceKind, type AirspaceReport, type AirspaceSpan } from './airspace';
+    import { interpolateProfile, rankedAltitudes, type Column } from './weather';
     import { flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
         weatherViews, type WeatherView } from './crossSection';
 
     export let columns: Column[];
     export let legs: Leg[];
     export let altitudes: number[];
+    export let airspace: AirspaceReport;
     export let selection = 0;
 
     const ft = (value: number) => Math.round(value).toLocaleString();
@@ -22,7 +24,10 @@
     let panel: HTMLDialogElement;
     let expandButton: HTMLButtonElement;
     let expanded = false;
-    let showFreezing = false;
+    let showFreezing = true;
+    let showAirspace = true;
+    let airspaceFilter = 'all';
+    let selectedAirspace = '';
     let probe: number | undefined;
 
     $: station = columns[selection] ?? columns[0];
@@ -35,12 +40,17 @@
         ? [{ column, index }] : []);
     $: comparison = selectedAltitude !== null && ranked.some(option => option.altitude === selectedAltitude)
         ? selectedAltitude : null;
-    $: sampleFreezing = showFreezing ? freezingAltitude(station.profile) : null;
+    $: visibleAirspaces = showAirspace ? airspace.spans.filter(span => airspaceFilter === 'all'
+        || (airspaceFilter === 'class' ? ['B', 'C', 'D'].includes(span.kind) : !['B', 'C', 'D'].includes(span.kind))) : [];
+    $: visibleKinds = [...new Set(visibleAirspaces.filter(span => !span.exclusion).map(span => span.kind))] as AirspaceKind[];
+    $: stationAirspaces = [...new Set(visibleAirspaces.filter(span => station.nm >= span.entry && station.nm <= span.exit)
+        .map(span => span.name))];
     $: probeBelowTerrain = probe !== undefined && station.terrain !== null && probe <= station.terrain;
     $: reading = probe !== undefined && Number.isFinite(probe) && probe >= 0 && probe <= 18000 && !probeBelowTerrain
         ? interpolateProfile(station.profile, probe) : null;
     $: if (chart && width && height) {
-        paintProfile(chart, width, height, columns, view, selection, ceiling, comparison, showFreezing, probe);
+        paintProfile(chart, width, height, columns, view, selection, ceiling, comparison, showFreezing, probe,
+            visibleAirspaces, selectedAirspace);
     }
 
     function toggleExpanded() {
@@ -72,6 +82,15 @@
         selection = stationAt(columns, (x - left) / (right - left));
         if (y >= top && y <= bottom) probe = Math.round((bottom - y) / (bottom - top) * ceiling / 100) * 100;
     }
+
+    function selectAirspace(span: AirspaceSpan) {
+        selectedAirspace = selectedAirspace === span.id ? '' : span.id;
+        if (selectedAirspace) selection = stationAt(columns, (span.entry + span.exit) / 2 / end.nm);
+    }
+
+    function etaAt(nm: number) {
+        return utcTime(columns[0].eta + nm / end.nm * (end.eta - columns[0].eta));
+    }
 </script>
 
 <dialog open bind:this={panel} on:close={restoreInline} aria-labelledby="windyflight-cross-section-heading" class="cross-section-panel">
@@ -98,7 +117,18 @@
                 <option value={15000}>15,000 ft</option><option value={18000}>18,000 ft</option>
             </select>
         </label>
-        <label class="overlays"><input type="checkbox" bind:checked={showFreezing} /> 0°C line</label>
+        <div class="overlay-options">
+            <label class="overlays"><input type="checkbox" bind:checked={showFreezing} /> Freezing level</label>
+            <label class="overlays"><input type="checkbox" bind:checked={showAirspace} /> FAA airspace</label>
+        </div>
+        {#if showAirspace && airspace.spans.length}
+            <label class="scale">Airspace types
+                <select bind:value={airspaceFilter}>
+                    <option value="all">All shown types</option><option value="class">Class B, C and D</option>
+                    <option value="special">Special-use airspace</option>
+                </select>
+            </label>
+        {/if}
     </div>
     <div class="chart-probe" aria-label="Weather at selected altitude">
         <label>Inspect altitude (ft MSL)<input type="number" min="0" max="18000" step="100" placeholder="Click chart or enter altitude" bind:value={probe}
@@ -127,10 +157,39 @@
         <span><i style:background={terrainColor}></i>Sampled terrain</span>
         <span><i class="missing" style:background-color={missingColor}></i>No model coverage</span>
         <span><i style:background={flagColor}></i>Surface or daylight flag</span>
-        {#if showFreezing}<span><i style:background={freezingColor}></i>Lowest modeled 0°C crossing</span>{/if}
+        {#if showFreezing}<span><i style:background={freezingColor}></i>Freezing level (0°C)</span>{/if}
+        {#each visibleKinds as kind}
+            <span><i class="airspace-swatch" style:--airspace-color={airspaceKinds[kind].color}></i>{airspaceKinds[kind].label}</span>
+        {/each}
         {#if comparison !== null}<span class="comparison">Dashed line · {ft(comparison)} ft MSL</span>{/if}
     </div>
-    <p class="muted">Forecast slices use each point’s ETA. Weather between model levels is interpolated. Terrain is sampled along the route.</p>
+    <p class="muted">Forecast slices use each point’s ETA. Weather between model levels is interpolated. Terrain is sampled along the route.
+        {#if showFreezing}Dashed freezing segments use pressure-level estimates where the forecast freezing height is unavailable.{/if}</p>
+    {#if showAirspace}
+        <details class="airspace-details" open={visibleAirspaces.length > 0}>
+            <summary>Published U.S. airspace crossings ({visibleAirspaces.length})</summary>
+            <p class="muted">AGL limits use sampled terrain. Flight levels are plotted at nominal pressure altitude with dashed boundaries. FAA exclusions are listed for review and are not subtracted from charted volumes.</p>
+            <p class="muted">Verify current charts, <a href="https://sua.faa.gov/sua/" target="_blank" rel="noreferrer">FAA SUA status</a>, and <a href="https://notams.aim.faa.gov/notamSearch/" target="_blank" rel="noreferrer">NOTAMs and TFRs</a>. Published hours do not establish live activation or clearance.</p>
+            {#if airspace.unavailable.length}<p class="alert">Unavailable · {airspace.unavailable.join(' · ')}</p>{/if}
+            {#if !visibleAirspaces.length}<p class="muted">No crossings returned in the selected FAA layers. Coverage is limited to the published U.S. datasets.</p>{/if}
+            {#if visibleAirspaces.length}
+                <ul class="airspace-list">
+                    {#each visibleAirspaces as span (span.id)}
+                        <li>
+                            <button class="airspace-name" type="button" aria-pressed={selectedAirspace === span.id}
+                                on:click={() => selectAirspace(span)}>
+                                <i class="airspace-swatch" style:--airspace-color={airspaceKinds[span.kind].color}></i>
+                                {span.name} · {airspaceKinds[span.kind].label}{span.exclusion ? ' exclusion record' : ''}
+                            </button>
+                            <span>{span.floor.text} to {span.ceiling.text} · {span.entry.toFixed(1)}–{span.exit.toFixed(1)} NM · {etaAt(span.entry)}–{etaAt(span.exit)}</span>
+                            {#if span.schedule || span.agency}<small>{span.schedule}{span.schedule && span.agency ? ' · ' : ''}{span.agency}</small>{/if}
+                            {#if span.notes}<small>{span.notes}</small>{/if}
+                        </li>
+                    {/each}
+                </ul>
+            {/if}
+        </details>
+    {/if}
     <ol class="fixes" aria-label="Waypoint passage times">
         {#each waypoints as { column, index }, label}
             <li><button type="button" aria-pressed={selection === index} on:click={() => selection = index}>
@@ -149,9 +208,10 @@
             low cloud cover {station.lowCloud === null ? 'unavailable' : `${Math.round(station.lowCloud)}%`}</p>
         {#if station.flags.length}<p class="alert">{station.flags.join(' · ')}</p>{/if}
         {#if showFreezing}
-            <p>{sampleFreezing === null ? 'No 0°C crossing resolved in the modeled profile.'
-                : `Lowest modeled 0°C crossing at ${ft(sampleFreezing)} ft MSL.`}</p>
+            <p>{station.freezingLevel === null ? 'Freezing level unavailable.'
+                : `Freezing level ${ft(station.freezingLevel)} ft MSL${station.freezingEstimated ? ' (pressure-level estimate)' : ''}${station.terrain !== null && station.freezingLevel < station.terrain ? ' · below sampled terrain' : ''}.`}</p>
         {/if}
+        {#if stationAirspaces.length}<p>Airspace at this distance · {stationAirspaces.join(' · ')}</p>{/if}
         <details>
             <summary>Weather at cruise altitudes</summary>
             <table aria-label="Selected forecast column">
@@ -170,6 +230,7 @@
     </div>
 
     <h3>Cruise altitudes to evaluate</h3>
+    <p class="muted">Airspace is displayed for review. It is not part of the altitude screening.</p>
     {#if ranked.length}
         <p class="muted">Whole-route options ranked by lowest peak cloud fraction, then less headwind.</p>
         <ul class="ranked">
@@ -220,6 +281,7 @@
     button[aria-pressed=true] { background: #a6d9e8; color: #122a38; }
     button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #fae38e; outline-offset: 2px; }
     .scale, .overlays { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .81rem; }
+    .overlay-options { display: flex; flex-wrap: wrap; gap: .4rem .75rem; }
     .overlays input { width: auto; }
     .chart-probe { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem 1rem; padding: .55rem; background: #1e3543; border-radius: 5px; font-size: .84rem; }
     .chart-probe label, .probe-reading { display: grid; gap: .15rem; }
@@ -233,6 +295,13 @@
     .cross-section-key span { display: inline-flex; align-items: center; gap: .3rem; }
     .comparison { color: #fae38e; }
     i { width: .8rem; height: .65rem; border: 1px solid #607985; display: inline-block; }
+    .airspace-swatch { background: color-mix(in srgb, var(--airspace-color) 22%, transparent); border-color: var(--airspace-color); flex: none; }
+    .airspace-details { padding: .65rem; border: 1px solid #577585; border-radius: 5px; }
+    .airspace-details p { margin-top: .35rem; }
+    .airspace-details a { color: #a8e5ec; text-decoration: underline; }
+    .airspace-list { display: grid; gap: .45rem; max-height: 15rem; overflow: auto; padding: 0; margin: .55rem 0 0; list-style: none; }
+    .airspace-list li { display: grid; gap: .15rem; padding: .3rem 0; font-size: .82rem; margin: 0; }
+    .airspace-name { display: flex; align-items: center; gap: .35rem; text-align: left; }
     .fixes { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0; list-style: none; }
     .fixes li { max-width: 100%; margin: 0; }
     .fixes button { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; overflow-wrap: anywhere; }
