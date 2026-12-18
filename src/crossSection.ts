@@ -16,7 +16,7 @@ const textColor = '#c2d3e0';
 export const utcTime = (value: number) => new Date(value).toISOString().slice(11, 16) + 'Z';
 
 export function plotBounds(width: number, height: number) {
-    return { left: 54, top: 22, right: width - 14, bottom: height - 60 };
+    return { left: 54, top: 39, right: width - 14, bottom: height - 60 };
 }
 
 export function stationAt(columns: Column[], fraction: number) {
@@ -120,7 +120,7 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
     ctx.font = '11px system-ui, sans-serif';
     ctx.fillStyle = textColor;
     ctx.textAlign = 'left';
-    ctx.fillText('ft MSL', 8, 14);
+    ctx.fillText('ft MSL', 8, top - 7);
     ctx.textAlign = 'right';
     for (let altitude = 0; altitude <= ceiling; altitude += altitudeTick) {
         ctx.fillText(altitude.toLocaleString(), left - 7, y(altitude) + 4);
@@ -142,14 +142,16 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         ctx.fillText(utcTime(eta), at, bottom + 42);
     }
     ctx.textAlign = 'center';
-    let lastLabel = -Infinity;
+    const laneEnds = [-Infinity, -Infinity];
     fixes.forEach((fix, index) => {
-        const at = Math.max(left + 6, Math.min(right - 6, x(fix.nm)));
-        if (at - lastLabel < 19 && index !== fixes.length - 1) return;
-        if (index !== fixes.length - 1 && right - at < 22) return;
+        const at = Math.max(left + 8, Math.min(right - 8, x(fix.nm)));
+        const lane = laneEnds.findIndex(last => at - last >= 18);
+        if (lane === -1) return;
+        const labelY = 13 + lane * 15;
+        line(ctx, at, labelY + 3, x(fix.nm), top, '#718b9d');
         ctx.fillStyle = '#d5e8f2';
-        ctx.fillText(String(index + 1), at, 14);
-        lastLabel = at;
+        ctx.fillText(String(index + 1), at, labelY);
+        laneEnds[lane] = at;
     });
 }
 

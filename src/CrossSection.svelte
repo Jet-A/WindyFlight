@@ -63,7 +63,7 @@
             <canvas bind:this={chart} bind:clientHeight={height} aria-hidden="true"></canvas>
         </button>
     </div>
-    <div class="legend">
+    <div class="cross-section-key" aria-label="Cross-section legend">
         {#each weatherViews[view].legend as label, index}
             <span><i style:background={weatherViews[view].colors[index]}></i>{label}</span>
         {/each}
@@ -154,8 +154,8 @@
     .chart-target { display: block; width: 100%; padding: 0; border: 0; background: #112332; cursor: crosshair; }
     canvas { display: block; width: 100%; height: clamp(260px, 42vh, 390px); }
     .missing { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #5a7385 3px 4px); }
-    .legend { display: flex; flex-wrap: wrap; gap: .35rem .7rem; font-size: .75rem; }
-    .legend span { display: inline-flex; align-items: center; gap: .25rem; }
+    .cross-section-key { display: flex; flex-wrap: wrap; gap: .35rem .7rem; padding: .55rem .6rem; background: #112332; color: #e1edf6; border: 1px solid #577585; border-radius: 5px; font-size: .78rem; }
+    .cross-section-key span { display: inline-flex; align-items: center; gap: .3rem; }
     .comparison { color: #fae38e; }
     i { width: .8rem; height: .65rem; border: 1px solid #607985; display: inline-block; }
     .fixes { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0; list-style: none; }
