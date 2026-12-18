@@ -107,10 +107,10 @@
             } catch {
                 points.forEach(append);
             }
-            L.polyline(coordinates, { color: '#9edee3', weight: 4, interactive: false }).addTo(layer);
+            new L.Polyline(coordinates, { color: '#9edee3', weight: 4, interactive: false }).addTo(layer);
         }
         points.forEach(({ lat, lon }) => {
-            L.circleMarker([lat, lon], { radius: 6, color: '#143545', fillColor: '#9edee3', fillOpacity: 1,
+            new L.CircleMarker([lat, lon], { radius: 6, color: '#143545', fillColor: '#9edee3', fillOpacity: 1,
                 weight: 2, interactive: false }).addTo(layer);
         });
     }
@@ -119,13 +119,16 @@
         function selectMapPoint({ lat, lon }: Point) {
             if (adding && !pending) addPoint({ lat, lon: ((lon + 540) % 360 + 360) % 360 - 180 });
         }
-        const layer = L.layerGroup().addTo(map);
-        mapLayer = layer;
         singleclick.on(name, selectMapPoint);
+        try {
+            mapLayer = new L.LayerGroup().addTo(map);
+        } catch (error) {
+            console.warn('WindyFlight could not initialize route overlays.', error);
+        }
         return () => {
             pending?.abort();
             singleclick.off(name, selectMapPoint);
-            layer.remove();
+            mapLayer?.remove();
         };
     });
 

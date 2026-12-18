@@ -11,7 +11,7 @@ const config: ExternalPluginConfig = {
     listenToSingleclick: true,
     desktopUI: 'rhpane',
     desktopWidth: 510,
-    mobileUI: 'fullscreen',
+    mobileUI: 'small',
     routerPath: '/windyflight',
     private: true,
 };
