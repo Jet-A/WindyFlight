@@ -1,6 +1,8 @@
 <script lang="ts">
     import type { Leg } from './route';
-    import { rankedAltitudes, type Cell, type Column } from './weather';
+    import { rankedAltitudes, type Column } from './weather';
+    import { flagColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
+        weatherViews, type WeatherView } from './crossSection';
 
     export let columns: Column[];
     export let legs: Leg[];
@@ -8,9 +10,15 @@
     export let selection = 0;
 
     const ft = (value: number) => Math.round(value).toLocaleString();
-    const time = (value: number) => new Date(value).toISOString().slice(11, 16) + 'Z';
     const wind = (value: number) => Math.abs(Math.round(value)) < 1 ? 'Calm along track'
         : `${Math.abs(Math.round(value))} kt ${value > 0 ? 'headwind' : 'tailwind'}`;
+    const views: WeatherView[] = ['cloud', 'temperature', 'headwind'];
+    let view: WeatherView = 'cloud';
+    let ceiling = 15000;
+    let chart: HTMLCanvasElement;
+    let width = 0;
+    let height = 0;
+    let selectedAltitude: number | null = null;
 
     $: station = columns[selection] ?? columns[0];
     $: end = columns[columns.length - 1];
@@ -18,63 +26,72 @@
     $: flags = [...new Set(columns.flatMap(column => column.flags))];
     $: verticalGaps = columns.some(column => column.cells.some(cell => cell.issue === 'Missing vertical data'));
     $: altitudeIssues = [...new Set(columns.flatMap(column => column.cells.map(cell => cell.issue)))].filter(Boolean);
+    $: waypoints = columns.flatMap((column, index) => column.waypoint && column.nm !== columns[index - 1]?.nm
+        ? [{ column, index }] : []);
+    $: comparison = selectedAltitude !== null && ranked.some(option => option.altitude === selectedAltitude)
+        ? selectedAltitude : null;
+    $: if (chart && width && height) paintProfile(chart, width, height, columns, view, selection, ceiling, comparison);
 
-    function shade(cell: Cell) {
-        if (cell.issue === 'At or below sampled terrain') return 'terrain';
-        if (cell.cloud === null) return 'missing';
-        if (cell.cloud >= 70) return 'dense';
-        if (cell.cloud >= 35) return 'scattered';
-        if (cell.cloud >= 15) return 'light';
-        return 'clear';
+    function inspectChart(event: MouseEvent) {
+        const rect = chart.getBoundingClientRect();
+        const { left, right } = plotBounds(rect.width, rect.height);
+        selection = stationAt(columns, (event.clientX - rect.left - left) / (right - left));
     }
 </script>
 
 <section aria-label="Forecast cross-section" class="result">
     <header>
         <h3>Weather cross-section</h3>
-        <span>{end.nm.toFixed(0)} NM · {time(columns[0].eta)}–{time(end.eta)}</span>
+        <span>{end.nm.toFixed(end.nm < 10 ? 1 : 0)} NM · {utcTime(columns[0].eta)}–{utcTime(end.eta)}</span>
     </header>
-    <p class="muted">Cloud cover by altitude (ft MSL) and distance. Select a column for weather at its ETA.</p>
-    <div class="section-grid">
-        <div class="axis" aria-hidden="true">
-            {#each [...altitudes].reverse() as altitude}
-                <span>{ft(altitude)}</span>
+    <div class="chart-controls">
+        <div class="view-switch" aria-label="Weather layer">
+            {#each views as layer}
+                <button type="button" aria-pressed={view === layer} on:click={() => view = layer}>{weatherViews[layer].name}</button>
             {/each}
         </div>
-        <div class="plot">
-            {#each columns as column, index}
-                {@const left = index === 0 ? 0 : (columns[index - 1].nm + column.nm) / 2}
-                {@const right = index === columns.length - 1 ? end.nm : (column.nm + columns[index + 1].nm) / 2}
-                <button type="button" class:selected={index === selection} class="column"
-                    style:flex-grow={right - left} tabindex="-1"
-                    aria-label={`${column.nm.toFixed(0)} NM at ${time(column.eta)}`} on:click={() => selection = index}>
-                    {#each [...column.cells].reverse() as cell}
-                        <span class={`cell ${shade(cell)}`}></span>
-                    {/each}
-                    <span class:flagged={column.flags.length > 0} class="surface"></span>
-                </button>
-            {/each}
-        </div>
+        <label class="scale">Vertical scale
+            <select bind:value={ceiling}>
+                <option value={6000}>6,000 ft</option><option value={9000}>9,000 ft</option>
+                <option value={15000}>15,000 ft</option><option value={18000}>18,000 ft</option>
+            </select>
+        </label>
     </div>
-    <div class="distance"><span>0 NM</span><span>{end.nm.toFixed(0)} NM</span></div>
+    <div class="plot" bind:clientWidth={width}>
+        <button type="button" class="chart-target" tabindex="-1" on:click={inspectChart}
+            aria-label={`${weatherViews[view].name} cross-section. Use the route sample slider for keyboard navigation.`}>
+            <canvas bind:this={chart} bind:clientHeight={height} aria-hidden="true"></canvas>
+        </button>
+    </div>
     <div class="legend">
-        <span><i class="clear"></i>0–14%</span><span><i class="light"></i>15–34%</span>
-        <span><i class="scattered"></i>35–69%</span><span><i class="dense"></i>70–100%</span>
-        <span><i class="terrain"></i>Terrain</span><span><i class="missing"></i>Missing</span>
-        <span><i class="flagged"></i>Surface or daylight flag</span>
+        {#each weatherViews[view].legend as label, index}
+            <span><i style:background={weatherViews[view].colors[index]}></i>{label}</span>
+        {/each}
+        <span><i style:background={terrainColor}></i>Sampled terrain</span>
+        <span><i class="missing" style:background-color={missingColor}></i>No model coverage</span>
+        <span><i style:background={flagColor}></i>Surface or daylight flag</span>
+        {#if comparison !== null}<span class="comparison">Dashed line · {ft(comparison)} ft MSL</span>{/if}
     </div>
+    <p class="muted">Forecast slices use each point’s ETA. Shading between model levels is interpolated. Terrain is sampled along the route.</p>
+    <ol class="fixes" aria-label="Waypoint passage times">
+        {#each waypoints as { column, index }, label}
+            <li><button type="button" aria-pressed={selection === index} on:click={() => selection = index}>
+                <span class="fix-number">{label + 1}</span><strong>{column.waypoint}</strong><span>{utcTime(column.eta)}</span>
+            </button></li>
+        {/each}
+    </ol>
 
     <div class="inspection">
-        <label>Inspect distance along route
+        <label>Inspect route sample
             <input type="range" min="0" max={columns.length - 1} step="1" bind:value={selection} />
         </label>
-        <strong>{station.waypoint ?? `${station.nm.toFixed(0)} NM`} · {time(station.eta)}</strong>
+        <strong>{station.waypoint ? `${station.waypoint} · ` : ''}{station.nm.toFixed(1)} NM · {utcTime(station.eta)}</strong>
         <p>Sampled elevation {station.terrain === null ? 'unavailable' : `${ft(station.terrain)} ft MSL`} ·
             visibility {station.visibility === null ? 'unavailable' : `${station.visibility.toFixed(1)} SM`} ·
             low cloud cover {station.lowCloud === null ? 'unavailable' : `${Math.round(station.lowCloud)}%`}</p>
         {#if station.flags.length}<p class="alert">{station.flags.join(' · ')}</p>{/if}
         <details>
-            <summary>Clouds, temperature and wind by altitude</summary>
+            <summary>Weather at cruise altitudes</summary>
             <table aria-label="Selected forecast column">
                 <thead><tr><th>ft MSL</th><th>Cloud</th><th>Temp.</th><th>Wind and screening</th></tr></thead>
                 <tbody>
@@ -95,7 +112,10 @@
         <p class="muted">Whole-route options ranked by lowest peak cloud fraction, then less headwind.</p>
         <ul class="ranked">
             {#each ranked.slice(0, 3) as option}
-                <li><strong>{ft(option.altitude)} ft MSL</strong> · {Math.round(option.worstCloud)}% peak modeled cloud · {wind(option.headwind)}</li>
+                <li><button type="button" aria-pressed={comparison === option.altitude} on:click={() => {
+                    selectedAltitude = comparison === option.altitude ? null : option.altitude;
+                    if (option.altitude > ceiling) ceiling = 15000;
+                }}>{ft(option.altitude)} ft MSL</button> · {Math.round(option.worstCloud)}% peak modeled cloud · {wind(option.headwind)}</li>
             {/each}
         </ul>
     {:else}
@@ -123,25 +143,25 @@
     header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem; }
     h3, p { margin: 0; }
     .muted, header span, small { color: #bacbd7; font-size: .88em; }
-    .section-grid { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr); gap: .4rem; }
-    .axis, .column { display: grid; grid-auto-rows: 1rem; }
-    .axis { text-align: right; font-size: .72rem; font-variant-numeric: tabular-nums; }
-    .plot { display: flex; overflow: hidden; border: 1px solid #607985; border-radius: 4px; }
-    .column { flex-basis: 0; min-width: 0; padding: 0; border: 0; border-radius: 0; position: relative; cursor: crosshair; }
-    .column.selected::after { content: ''; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px #f7ce78; pointer-events: none; }
-    .cell { border-bottom: 1px solid #16253140; }
-    .clear { background: #204859; }
-    .light { background: #4a7887; }
-    .scattered { background: #91b7c3; }
-    .dense { background: #e1edf1; }
-    .terrain { background: #795139; }
-    .missing { background: repeating-linear-gradient(135deg, #20323c 0 3px, #49606c 3px 5px); }
-    .surface { height: .3rem; background: #25343e; }
-    .flagged { background: #f0a264; }
-    .distance { display: flex; justify-content: space-between; margin-left: 3.8rem; font-size: .78rem; }
+    .chart-controls { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: .5rem; }
+    .view-switch { display: flex; flex-wrap: wrap; gap: .25rem; }
+    button, select { color: #ecf6fa; background: #213b4b; padding: .35rem .5rem; border: 1px solid #577888; border-radius: 5px; }
+    button { cursor: pointer; }
+    button[aria-pressed=true] { background: #a6d9e8; color: #122a38; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #fae38e; outline-offset: 2px; }
+    .scale { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .81rem; }
+    .plot { min-width: 0; overflow: hidden; border: 1px solid #577585; border-radius: 7px; }
+    .chart-target { display: block; width: 100%; padding: 0; border: 0; background: #112332; cursor: crosshair; }
+    canvas { display: block; width: 100%; height: clamp(260px, 42vh, 390px); }
+    .missing { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #5a7385 3px 4px); }
     .legend { display: flex; flex-wrap: wrap; gap: .35rem .7rem; font-size: .75rem; }
     .legend span { display: inline-flex; align-items: center; gap: .25rem; }
+    .comparison { color: #fae38e; }
     i { width: .8rem; height: .65rem; border: 1px solid #607985; display: inline-block; }
+    .fixes { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0; list-style: none; }
+    .fixes li { max-width: 100%; margin: 0; }
+    .fixes button { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; overflow-wrap: anywhere; }
+    .fix-number { width: 1.2rem; background: #112332; color: #e0f4fc; text-align: center; border-radius: 100%; }
     .inspection { display: grid; gap: .45rem; padding: .75rem; background: #213541; border-radius: 6px; }
     input { display: block; width: 100%; accent-color: #9edee3; }
     table { width: 100%; border-collapse: collapse; font-size: .84rem; }

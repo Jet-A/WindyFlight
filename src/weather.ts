@@ -1,6 +1,6 @@
 import type { Station } from './route';
 
-const levels = [1000, 975, 950, 925, 900, 850, 800, 700, 600];
+const levels = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500];
 const profileFields = ['geopotential_height', 'cloud_cover', 'temperature', 'wind_speed', 'wind_direction'];
 const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 'cloud_cover_low'];
 const fields = [...surfaceFields, ...levels.flatMap(level => profileFields.map(field => `${field}_${level}hPa`))];
@@ -12,7 +12,7 @@ interface Forecast {
     hourly: Record<string, (number | null)[]> & { time: number[] };
 }
 
-interface Layer {
+export interface Layer {
     altitude: number;
     cloud: number | null;
     temperature: number | null;
@@ -37,6 +37,7 @@ export interface Column extends Station {
     visibility: number | null;
     lowCloud: number | null;
     flags: string[];
+    profile: Layer[];
     cells: Cell[];
 }
 
@@ -97,19 +98,26 @@ function layersAt(forecast: Forecast, index: number, terrain: number, course: nu
     }).sort((a, b) => a.altitude - b.altitude);
 }
 
-function estimate(layers: Layer[], altitude: number): Cell {
+export function interpolateProfile(layers: Layer[], altitude: number) {
     const lower = layers.filter(layer => layer.altitude <= altitude).at(-1);
     const upper = layers.find(layer => layer.altitude >= altitude);
-    if (!lower || !upper || lower.cloud === null || upper.cloud === null
-        || lower.temperature === null || upper.temperature === null
-        || lower.headwind === null || upper.headwind === null
-        || upper.altitude - lower.altitude > 4500) {
-        return { cloud: null, temperature: null, headwind: null, issue: 'Missing vertical data' };
+    if (!lower || !upper || upper.altitude - lower.altitude > 4500) {
+        return { cloud: null, temperature: null, headwind: null };
     }
     const fraction = upper === lower ? 0 : (altitude - lower.altitude) / (upper.altitude - lower.altitude);
-    const cloud = lower.cloud + fraction * (upper.cloud - lower.cloud);
-    const temperature = lower.temperature + fraction * (upper.temperature - lower.temperature);
-    const headwind = lower.headwind + fraction * (upper.headwind - lower.headwind);
+    const interpolate = (field: 'cloud' | 'temperature' | 'headwind') => {
+        const from = lower[field];
+        const to = upper[field];
+        return from === null || to === null ? null : from + fraction * (to - from);
+    };
+    return { cloud: interpolate('cloud'), temperature: interpolate('temperature'), headwind: interpolate('headwind') };
+}
+
+function estimate(layers: Layer[], altitude: number): Cell {
+    const { cloud, temperature, headwind } = interpolateProfile(layers, altitude);
+    if (cloud === null || temperature === null || headwind === null) {
+        return { cloud, temperature, headwind, issue: 'Missing vertical data' };
+    }
     let issue = '';
     if (temperature <= 2 && cloud >= 20) issue = 'Cold and cloudy';
     else if (cloud >= 35 || layers.some(layer => Math.abs(layer.altitude - altitude) < 1000 && (layer.cloud ?? 0) >= 50)) {
@@ -160,7 +168,7 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
             if (!issue && terrain !== null && altitude - terrain < limits.terrainBuffer) issue = 'Below sampled terrain buffer';
             return { ...display, issue };
         });
-        return { ...station, eta, terrain, visibility, lowCloud, flags, cells };
+        return { ...station, eta, terrain, visibility, lowCloud, flags, profile: layers[nearest] ?? [], cells };
     });
 }
 

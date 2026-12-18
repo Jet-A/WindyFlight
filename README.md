@@ -6,7 +6,7 @@ WindyFlight is a Windy plugin project for visual flight rules (VFR) flight plann
 
 1. Open WindyFlight in Windy developer mode. Add waypoints on the map, enter latitude and longitude, or import a GPX route. Reorder or remove waypoints in the route list.
 2. Enter the outbound departure in UTC and your estimated ground speed. For a round trip, enter a separate return departure and ground speed. The return follows the same waypoints in reverse. The planner rejects a return departure earlier than the estimated outbound arrival.
-3. Analyze the route and switch between outbound and return. Each cross-section shows estimated cloud fraction by distance and altitude in feet MSL. Select a column to see the estimated passage time, sampled elevation, visibility, and winds and temperature aloft.
+3. Analyze the route and switch between outbound and return. The cross-section shows clouds, temperature, or along-track wind over sampled terrain and labels distance and UTC passage time. Change the vertical scale independently of the cruise altitudes you screen. Select a chart column or waypoint to inspect the forecast there, or select a cruise option to draw it across the section.
 
 The planner samples the route at waypoints and at intervals of up to 20 NM between them. It requests hourly [Open-Meteo](https://open-meteo.com/en/docs) forecasts around each passage time. Ground speed is held constant for each direction. The chart uses the nearest forecast hour for aloft data. The altitude screen checks both hours bracketing arrival at each sample to account for changing conditions.
 
