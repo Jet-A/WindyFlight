@@ -13,6 +13,8 @@ export type WeatherView = keyof typeof weatherViews;
 export const missingColor = '#233546';
 export const terrainColor = '#584735';
 export const flagColor = '#f3a365';
+export const cloudMarkers = { base: '#58f1de', ceilingProxy: '#ff986a' };
+export type CloudMarker = keyof typeof cloudMarkers;
 export const freezingColor = '#eac2fa';
 const accentColor = '#fae38e';
 const textColor = '#c2d3e0';
@@ -37,7 +39,7 @@ function bucket(value: number, view: WeatherView) {
 
 export function paintProfile(canvas: HTMLCanvasElement, width: number, height: number, columns: Column[], view: WeatherView,
     cursorNM: number | null, ceiling: number, comparison: number | null, showFreezing: boolean, probe: number | undefined,
-    airspaces: AirspaceSpan[] = [], selectedAirspace = '') {
+    airspaces: AirspaceSpan[] = [], selectedAirspace = '', markers: CloudMarker[] = []) {
     if (width < 100 || height < 100 || !columns.length) return;
     const pixelRatio = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * pixelRatio);
@@ -139,6 +141,22 @@ export function paintProfile(canvas: HTMLCanvasElement, width: number, height: n
         });
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
+    }
+    for (const key of markers) {
+        columns.forEach((column, index) => {
+            const altitude = column[key];
+            if (altitude === null || altitude > ceiling) return;
+            const at = x(column.nm);
+            const level = y(altitude);
+            ctx.beginPath();
+            if (key === 'base') ctx.arc(at, level, 5.5, 0, 2 * Math.PI);
+            else ctx.rect(at - 2.5, level - 2.5, 5, 5);
+            ctx.fillStyle = cloudMarkers[key];
+            ctx.strokeStyle = '#112332';
+            ctx.lineWidth = 1;
+            ctx.fill();
+            ctx.stroke();
+        });
     }
     // The 3D renderer reuses the plot as a texture and draws its own projected cursor.
     if (cursorNM === null) {

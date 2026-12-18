@@ -5,7 +5,7 @@
     import { airspaceKinds, type AirspaceKind, type AirspaceReport, type AirspaceSpan } from './airspace';
     import { interpolateProfile, rankedAltitudes, type Column, type Limits } from './weather';
     import { loadCorridor, paintCorridor, projection, weatherPlanes, type Corridor } from './corridor';
-    import { flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
+    import { cloudMarkers, type CloudMarker, flagColor, freezingColor, missingColor, paintProfile, plotBounds, stationAt, terrainColor, utcTime,
         weatherViews, type WeatherView } from './crossSection';
 
     export let columns: Column[];
@@ -42,6 +42,24 @@
     let cursorNM = 0;
     let pinned = false;
     let animationFrame = 0;
+    const bands = ['lowCloud', 'midCloud', 'highCloud', 'visibility'] as const;
+    type Band = typeof bands[number];
+    const names = { lowCloud: 'Low', midCloud: 'Middle', highCloud: 'High', visibility: 'Vis' };
+    let enabled: Record<Band, boolean> = { lowCloud: true, midCloud: true, highCloud: true, visibility: false };
+    let showBase = true;
+    let showProxy = true;
+    $: markers = (Object.keys(cloudMarkers) as CloudMarker[]).filter(key => key === 'base' ? showBase : showProxy);
+
+    function bandValue(key: Band, value: number | null) {
+        if (value === null) return '—';
+        return key === 'visibility' ? value.toFixed(1) + ' SM' : Math.round(value) + '%';
+    }
+
+    function levelText(sample: Column, key: CloudMarker) {
+        const altitude = sample[key];
+        return altitude === null || sample.terrain === null ? '—' : ft(altitude - sample.terrain) + ' ft AGL';
+    }
+
     let showFreezing = true;
     let showAirspace = true;
     let airspaceFilter = 'all';
@@ -74,11 +92,11 @@
         ? interpolateProfile(station.profile, probe) : null;
     $: updateCorridor(preview, columns, speed, limits, distance);
     $: camera = projection(width, height, cameraAngle, distance);
-    $: textures = corridor && width && height ? weatherPlanes(corridor, width, height, view, ceiling, showFreezing) : null;
+    $: textures = corridor && width && height ? weatherPlanes(corridor, width, height, view, ceiling, showFreezing, markers) : null;
     $: if (chart && width && height) {
         if (textures) paintCorridor(chart, width, height, textures, camera, end.nm, cursorNM, ceiling, probe);
         else paintProfile(chart, width, height, columns, view, cursorNM, ceiling, comparison, showFreezing, probe,
-            visibleAirspaces, selectedAirspace);
+            visibleAirspaces, selectedAirspace, markers);
     }
 
     async function updateCorridor(enabled: boolean, route: Column[], groundSpeed: number, thresholds: Limits, offset: number) {
@@ -289,6 +307,53 @@
         <input type="range" min="0" max={end.nm} step="any" value={cursorNM}
             aria-valuetext={`${cursorNM.toFixed(1)} NM`} on:input={event => inspectDistance(event.currentTarget.valueAsNumber)} />
     </label>
+    <details class="layer-settings">
+        <summary>Cloud layers &amp; route details</summary>
+        <div class="overlay-options">
+            <label class="overlays"><input type="checkbox" bind:checked={showBase} /> Cloud base estimate</label>
+            <label class="overlays"><input type="checkbox" bind:checked={showProxy} /> Ceiling proxy</label>
+            {#each bands as key}
+                <label class="overlays"><input type="checkbox" bind:checked={enabled[key]} />
+                    {key === 'visibility' ? 'Visibility' : names[key] + ' clouds'}</label>
+            {/each}
+        </div>
+        <p class="muted">Dots mark the first sampled level with ≥15% modeled cloud. Squares mark ≥62.5%.
+            Actual bases can be lower. These are not reported ceilings. A dash means no qualifying sample or missing data.
+            The plot uses MSL. Heights below use local forecast terrain.</p>
+    </details>
+    <div class="layer-readout">
+        <strong>Route · {station.nm.toFixed(1)} NM</strong>
+        {#if showBase}<span style:color={cloudMarkers.base}>● Base est. {levelText(station, 'base')}</span>{/if}
+        {#if showProxy}<span style:color={cloudMarkers.ceilingProxy}>■ Ceiling proxy {levelText(station, 'ceilingProxy')}</span>{/if}
+        {#each bands as key}
+            {#if enabled[key]}<span>{names[key]} {bandValue(key, station[key])}</span>{/if}
+        {/each}
+    </div>
+    {#if !corridor}
+        <div class="route-bands">
+            {#each bands as key}
+                {#if enabled[key]}
+                    <div class="band">
+                        <span>{names[key]}</span>
+                        {#each columns as sample, i}
+                            {@const start = i ? (columns[i-1].nm + sample.nm)/2 : 0}
+                            {@const stop = columns[i+1] ? (columns[i+1].nm + sample.nm)/2 : end.nm}
+                            {@const value = sample[key]}
+                            {@const amount = value === null ? 0 : key === 'visibility' ? Math.min(100, value * 10) : value}
+                            <button type="button" tabindex="-1" title={names[key] + ' · ' + sample.nm.toFixed(1) + ' NM · ' + bandValue(key, value)}
+                                style:width={(stop-start)/end.nm*100 + '%'} class:missing={value === null}
+                                style:background-color={value === null ? missingColor : 'hsl(205 42% ' + (20 + amount*.75) + '%)'}
+                                style:color={amount > 50 ? '#102332' : '#f3fbff'}
+                                on:click={() => { inspectDistance(sample.nm); pinned = true; }}>
+                                {(stop-start)/end.nm*(width-68) > 56 ? bandValue(key, value) : ''}
+                            </button>
+                        {/each}
+                        <b style:left={cursorNM/end.nm*100 + '%'}></b>
+                    </div>
+                {/if}
+            {/each}
+        </div>
+    {/if}
     <div class="chart-probe" aria-label="Weather at selected altitude">
         <label>Inspect altitude (ft MSL)<input type="number" min="0" max="18000" step="100" placeholder="Click chart or enter altitude" bind:value={probe}
             on:change={() => { if (probe !== undefined && probe > ceiling && probe <= 18000) ceiling = probe <= 9000 ? 9000 : probe <= 15000 ? 15000 : 18000; }} /></label>
@@ -307,6 +372,8 @@
                             {values.temperature === null ? 'Temp unavailable' : `${values.temperature.toFixed(1)}°C`} ·
                             {values.headwind === null ? 'Wind unavailable' : wind(values.headwind)}</span>
                     {/if}
+                    {#if showBase}<span>Base est. {levelText(sample, 'base')}</span>{/if}
+                    {#if showProxy}<span>Ceiling proxy {levelText(sample, 'ceilingProxy')}</span>{/if}
                     {#if sample.flags.length}<span class="alert">{sample.flags.join(' · ')}</span>{/if}
                 </div>
             {/each}
@@ -454,6 +521,13 @@
     .position-bar, .distance-control { display: flex; align-items: center; gap: .4rem .85rem; font-variant-numeric: tabular-nums; font-size: .88em; }
     .position-bar { flex-wrap: wrap; }
     .position-bar strong { color: #ffce56; }
+    .layer-readout { display: flex; flex-wrap: wrap; gap: .25rem .85rem; font-size: .88em; }
+    .layer-settings .overlay-options { margin: .5rem 0; }
+    .route-bands { margin: 0 15px 0 55px; }
+    .band { display: flex; position: relative; margin-bottom: 2px; }
+    .band span { position: absolute; right: 100%; padding-right: 6px; font-size: 11px; }
+    .band button { padding: 0; border: none; border-radius: 0; min-width: 0; height: 17px; font: 11px system-ui; overflow: hidden; }
+    .band b { position: absolute; height: 100%; width: 2px; background: #ffce56; pointer-events: none; }
     .distance-control input { flex: 1; }
     .muted a { color: #a8e5ec; text-decoration: underline; }
     h3, p { margin: 0; }

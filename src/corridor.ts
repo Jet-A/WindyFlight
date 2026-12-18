@@ -1,6 +1,6 @@
 import { offsetStation } from './route';
 import { buildColumns, fetchForecasts, type Column, type Limits } from './weather';
-import { paintProfile, plotBounds, type WeatherView } from './crossSection';
+import { type CloudMarker, paintProfile, plotBounds, type WeatherView } from './crossSection';
 
 const lanes = (offset: number) => [`${offset} NM left`, 'Route', `${offset} NM right`];
 export type Corridor = [Column[], Column[], Column[]];
@@ -22,12 +22,12 @@ export async function loadCorridor(center: Column[], speed: number, limits: Limi
 
 // Paint each weather plane once per data or scale change, independent of the camera and cursor.
 export function weatherPlanes(data: Corridor, width: number, height: number, view: WeatherView,
-    ceiling: number, showFreezing: boolean) {
+    ceiling: number, showFreezing: boolean, markers: CloudMarker[]) {
     const size = { width: Math.max(320, width), height: Math.max(320, height / 2) };
     const bounds = plotBounds(size.width, size.height);
     const images = data.map(columns => {
         const image = document.createElement('canvas');
-        paintProfile(image, size.width, size.height, columns, view, null, ceiling, null, showFreezing, undefined);
+        paintProfile(image, size.width, size.height, columns, view, null, ceiling, null, showFreezing, undefined, [], '', markers);
         return image;
     });
     return { images, bounds, size };

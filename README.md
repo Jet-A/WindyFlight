@@ -4,6 +4,8 @@ WindyFlight is a Windy plugin project for visual flight rules (VFR) flight plann
 
 ## Plan a route
 
+Under the distance slider, **Cloud layers & route details** controls the cloud base estimate, ceiling proxy, low/middle/high cloud cover and visibility. Click a band to pin a forecast sample. Lighter shading means more cloud or greater visibility (visibility shading saturates at 10 SM). Dots and squares mark the lowest available pressure levels with at least 15% and 62.5% modeled cloud cover respectively. These thresholds are visualization choices. Neither establishes a reported ceiling, cloud clearance or an exact base. Gaps can conceal lower cloud. Chart elevations use MSL and the height readouts use forecast terrain at the nearest sample. These markers do not affect schedule or altitude rankings.
+
 1. Open WindyFlight in Windy developer mode. Add waypoints on the map, enter latitude and longitude, or import a GPX route. Reorder or remove waypoints in the route list.
 2. Enter the outbound departure in UTC and your estimated ground speed. For a round trip, enter a separate return departure and ground speed. The return follows the same waypoints in reverse. The planner rejects a return departure earlier than the estimated outbound arrival.
 3. Analyze the route and switch between outbound and return. The cross-section shows clouds, temperature, or along-track wind over sampled terrain and labels distance and UTC passage time. Change the vertical scale independently of the cruise altitudes you screen. Select a chart column or waypoint to inspect the forecast there, or select a cruise option to draw it across the section.

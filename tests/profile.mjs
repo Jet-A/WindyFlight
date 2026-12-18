@@ -79,6 +79,8 @@ try {
                 weather_code: 0,
                 precipitation: 0,
                 cloud_cover_low: 10,
+                cloud_cover_mid: 55,
+                cloud_cover_high: 80,
                 freezing_level_height: 2800,
             };
             const heights = {
@@ -132,6 +134,14 @@ try {
     await button('Analyze route weather').click();
     const chart = page.locator('.chart-target canvas');
     await chart.waitFor();
+    await page.getByText('Middle 55%', { exact: true }).waitFor();
+    assert.equal(await page.locator('.band').count(), 3);
+    await page.getByText('Cloud layers & route details').click();
+    await page.getByLabel('Middle clouds').uncheck();
+    await page.getByLabel('Visibility', { exact: true }).check();
+    await page.getByLabel('Ceiling proxy').uncheck();
+    await page.getByText('Cloud layers & route details').click();
+    assert.equal(await page.locator('.band').count(), 3);
     const small = await chart.boundingBox();
     await button('Expand chart').click();
     const wide = await chart.boundingBox();

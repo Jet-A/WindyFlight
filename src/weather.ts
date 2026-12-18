@@ -2,7 +2,7 @@ import type { Station } from './route';
 
 const levels = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500];
 const profileFields = ['geopotential_height', 'cloud_cover', 'temperature', 'wind_speed', 'wind_direction'];
-const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 'cloud_cover_low', 'freezing_level_height'];
+const surfaceFields = ['visibility', 'weather_code', 'is_day', 'precipitation', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high', 'freezing_level_height'];
 const fields = [...surfaceFields, ...levels.flatMap(level => profileFields.map(field => `${field}_${level}hPa`))];
 const hour = 3_600_000;
 const feetPerMeter = 3.28084;
@@ -37,6 +37,10 @@ export interface Column extends Station {
     terrain: number | null;
     visibility: number | null;
     lowCloud: number | null;
+    midCloud: number | null;
+    highCloud: number | null;
+    base: number | null;
+    ceilingProxy: number | null;
     flags: string[];
     profile: Layer[];
     freezingLevel: number | null;
@@ -175,6 +179,11 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
         if (weather.includes(45) || weather.includes(48)) flags.push('Fog signal');
         const layers = terrain === null ? [] : times.map(time => layersAt(forecast, time, terrain, station.course));
         const profile = layers[nearest] ?? [];
+        const midCloud = value(forecast, 'cloud_cover_mid', times[nearest]);
+        const highCloud = value(forecast, 'cloud_cover_high', times[nearest]);
+        // First qualifying model levels, never used as observed ceilings or in scoring.
+        const base = profile.find(layer => (layer.cloud ?? 0) >= 15)?.altitude ?? null;
+        const ceilingProxy = profile.find(layer => (layer.cloud ?? 0) >= 62.5)?.altitude ?? null;
         const modeledFreezing = value(forecast, 'freezing_level_height', times[nearest]);
         const freezingLevel = modeledFreezing === null ? freezingAltitude(profile) : modeledFreezing * feetPerMeter;
         const ridge = Math.max(...(station.terrainAhead ?? []).map(point => point.terrain ?? -Infinity));
@@ -191,7 +200,7 @@ export function buildColumns(stations: Station[], forecasts: Forecast[], departu
             if (!issue && altitude - ridge < limits.terrainBuffer) issue = 'Terrain buffer exceeded before next sample';
             return { ...display, issue };
         });
-        return { ...station, eta, terrain, visibility, lowCloud, flags, profile, freezingLevel,
+        return { ...station, eta, terrain, visibility, lowCloud, midCloud, highCloud, base, ceilingProxy, flags, profile, freezingLevel,
             freezingEstimated: modeledFreezing === null && freezingLevel !== null, cells };
     });
 }
