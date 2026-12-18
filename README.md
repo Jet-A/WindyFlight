@@ -2,7 +2,17 @@
 
 WindyFlight is a Windy plugin project for visual flight rules (VFR) flight planning. Its goal is to show vertical weather and cloud cross-sections along a planned route.
 
-The plugin is in development. The current scaffold opens a WindyFlight panel in Windy developer mode.
+## Plan a route
+
+1. Open WindyFlight in Windy developer mode. Add waypoints on the map, enter latitude and longitude, or import a GPX route. Reorder or remove waypoints in the route list.
+2. Enter the outbound departure in UTC and your estimated ground speed. For a round trip, enter a separate return departure and ground speed. The return follows the same waypoints in reverse. The planner rejects a return departure earlier than the estimated outbound arrival.
+3. Analyze the route and switch between outbound and return. Each cross-section shows estimated cloud fraction by distance and altitude in feet MSL. Select a column to see the estimated passage time, sampled elevation, visibility, and winds and temperature aloft.
+
+The planner samples the route at waypoints and at intervals of up to 20 NM between them. It requests hourly [Open-Meteo](https://open-meteo.com/en/docs) forecasts around each passage time. Ground speed is held constant for each direction. The chart uses the nearest forecast hour for aloft data. The altitude screen checks both hours bracketing arrival at each sample to account for changing conditions.
+
+The altitude screen checks the entered visibility and sampled terrain buffers, available profile data, modeled clouds and cold cloud conditions. It also flags night, fog, thunderstorms, and heavy or freezing precipitation in the model. When multiple altitudes pass, it ranks them by lowest peak modeled cloud fraction and then least average headwind. It reports options for the whole route and for each waypoint leg. If a leg has no option, inspect its forecast columns for the limiting conditions.
+
+These options are for comparison alongside an aviation weather briefing and current charts. Model visibility and cloud fraction cannot establish ceiling, actual cloud clearance, or VFR legality. Sampled terrain misses obstacles and terrain between sample points. The planner does not check airspace, operating rules, fuel, climb and descent performance, or aircraft limits. For U.S. observations and advisories, see the [Aviation Weather Center](https://aviationweather.gov/).
 
 ## Local development
 
