@@ -2,7 +2,6 @@
     import { onMount } from 'svelte';
     import bcast from '@windy/broadcast';
     import { map } from '@windy/map';
-    import { singleclick } from '@windy/singleclick';
     import CrossSection from './CrossSection.svelte';
     import config from './pluginConfig';
     import { maxWaypoints, parseGpx, sampleRoute, validPoint, type Point, type Waypoint } from './route';
@@ -18,7 +17,7 @@
     }
     interface Result extends Trip { columns: Column[] }
 
-    const { name, title } = config;
+    const { title } = config;
     const hour = 3_600_000;
     const utcInput = (time: number) => new Date(time).toISOString().slice(0, 16);
     const utcLabel = (time: number) => new Date(time).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
@@ -116,10 +115,13 @@
     }
 
     onMount(() => {
-        function selectMapPoint({ lat, lon }: Point) {
-            if (adding && !pending) addPoint({ lat, lon: ((lon + 540) % 360 + 360) % 360 - 180 });
+        function selectMapPoint({ latlng }: L.LeafletMouseEvent) {
+            if (!adding || pending || !latlng) return;
+            const { lat, lng } = latlng;
+            const lon = ((lng + 180) % 360 + 360) % 360 - 180;
+            addPoint({ lat, lon });
         }
-        singleclick.on(name, selectMapPoint);
+        map.on('click', selectMapPoint);
         try {
             mapLayer = new L.LayerGroup().addTo(map);
         } catch (error) {
@@ -127,7 +129,7 @@
         }
         return () => {
             pending?.abort();
-            singleclick.off(name, selectMapPoint);
+            map.off('click', selectMapPoint);
             mapLayer?.remove();
         };
     });
@@ -209,7 +211,11 @@
                 </button>
                 <label class="upload">Replace route with GPX<input aria-label="Replace route with GPX" type="file" accept=".gpx,application/gpx+xml" on:change={importGpx} /></label>
             </div>
-            {#if adding}<p class="muted">Click the departure, intermediate waypoints, and destination in order.</p>{/if}
+            {#if adding}
+                <p class="muted" role="status">
+                    {waypoints.length ? `${waypoints.length} added. Click the map to add the next waypoint.` : 'Click your departure point on the map.'}
+                </p>
+            {/if}
             <div class="coordinate">
                 <input type="text" aria-label="Latitude and longitude" placeholder="Latitude, longitude" bind:value={coordinate}
                     on:keydown={event => { if (event.key === 'Enter') { event.preventDefault(); addCoordinate(); } }} />
